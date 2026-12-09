@@ -97,3 +97,52 @@ fn compile_reports_missing_entry_before_writing_docx() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("missing.typ"), "{stderr}");
 }
+
+#[test]
+fn compile_reports_missing_project_dir_and_unwritable_output_and_verbose_warnings() {
+    // 1. Non-existent project directory (commands/compile.rs:30)
+    let missing_dir = typ2docx()
+        .arg("compile")
+        .arg("/tmp/nonexistent-typ2docx-project-xyz")
+        .output()
+        .expect("run compiler");
+    assert!(!missing_dir.status.success());
+
+    // 2. Unwritable output path (commands/compile.rs:58) + -v (main.rs:83)
+    let project = tempfile::tempdir().expect("create project");
+    std::fs::write(project.path().join("VKR.typ"), "= Заголовок\n\nТекст.").expect("write");
+    let bad_out = typ2docx()
+        .arg("compile")
+        .arg(project.path())
+        .args(["-v", "--output"])
+        .arg(project.path().join("no_such_dir/out.docx"))
+        .output()
+        .expect("run compiler");
+    assert!(!bad_out.status.success());
+
+    // 3. Unknown font triggers Typst layout warning (commands/compile.rs:62) + -vv (main.rs:84)
+    let warn_proj = tempfile::tempdir().expect("create project");
+    std::fs::write(
+        warn_proj.path().join("VKR.typ"),
+        "#set text(font: \"NonExistentAcmeFontXYZ\")\n= Тест\n\nТекст.",
+    )
+    .expect("write warn");
+    let ok_out = warn_proj.path().join("out.docx");
+    let warn_run = typ2docx()
+        .arg("compile")
+        .arg(warn_proj.path())
+        .args(["-vv", "--output"])
+        .arg(&ok_out)
+        .output()
+        .expect("run compiler");
+    assert!(
+        warn_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&warn_run.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&warn_run.stderr);
+    assert!(
+        stderr.contains("typst:"),
+        "expected warning in stderr: {stderr}"
+    );
+}

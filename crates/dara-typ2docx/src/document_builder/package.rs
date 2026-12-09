@@ -134,7 +134,11 @@ fn core_props_xml(meta: &DocMetadata) -> String {
 }
 
 fn utc_now_iso8601() -> String {
-    match crate::world::utc_now_parts(None) {
+    format_utc_iso8601(crate::world::utc_now_parts(None))
+}
+
+fn format_utc_iso8601(parts: Option<(i32, u8, u8, u8, u8, u8)>) -> String {
+    match parts {
         Some((year, month, day, hour, minute, second)) => {
             format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
         }

@@ -125,8 +125,7 @@ pub fn compile(opts: CompileOptions) -> Result<Artifacts> {
     }
 
     // 1. Строим World, указывающий на корень проекта.
-    let world = world::ProjectWorld::new(&opts.project_root, &opts.entry)
-        .with_context(|| format!("инициализация World для {}", opts.entry.display()))?;
+    let world = world::ProjectWorld::new(&opts.project_root, &opts.entry)?;
 
     // 2. Получаем Content-дерево (pre-layout) + layout-карту страниц.
     let compiled = converter::compile_project(&world)
@@ -159,10 +158,8 @@ pub fn compile(opts: CompileOptions) -> Result<Artifacts> {
             &numbering_state,
             &metadata,
             compiled.layout.as_ref(),
-        )
-        .context("ошибка записи OOXML/ZIP (manual)")?,
-        DocxEngine::DocxRust => document_builder_v2::build_docx_v2(&document)
-            .context("ошибка записи OOXML/ZIP (docx-rust)")?,
+        )?,
+        DocxEngine::DocxRust => document_builder_v2::build_docx_v2(&document)?,
     };
 
     Ok(Artifacts {

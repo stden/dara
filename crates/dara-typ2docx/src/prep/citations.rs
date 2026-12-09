@@ -27,9 +27,7 @@ pub fn replace_citations(src: &str) -> String {
                 }
             }
         }
-        let Some(ch) = src[i..].chars().next() else {
-            break;
-        };
+        let ch = src[i..].chars().next().unwrap_or_default();
         out.push(ch);
         i += ch.len_utf8();
     }

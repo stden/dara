@@ -146,3 +146,144 @@ include!("integration/headings_math.rs");
 include!("integration/lists_compile.rs");
 include!("integration/package_styles.rs");
 include!("integration/reference_docx.rs");
+
+#[test]
+fn converter_covers_tables_grids_figures_images_lists_outlines_and_appendices() {
+    let fixture = Fixture::new(
+        r##"#set page(paper: "a4")
+
+#outline(title: [Моё содержание], depth: 2)
+#outline(title: none)
+#outline(title: auto)
+
+= Содержание
+= Определения, обозначения и сокращения
+
+= Первый раздел <sec1>
+#heading(level: 1, numbering: "1.1")[Явный #link("https://example.com")[линк] \ перенос]
+#heading(level: 2, numbering: none)[Без номера]
+
+Текст с #text(size: 1em)[em-размером], #text(style: "italic")[курсивом], 'одинарной', "двойной", `код` и #cite(<k1>).
+См. @sec1 и #link("https://example.com")[сайт] и #box()[].
+$ #text(fill: red)[m] $
+
+#pad(2pt)[Внутри #box[бокса].]
+
+#table(
+  columns: (50%, 60pt, 1fr),
+  align: (right, center, left),
+  table.header([A], [B], table.hline()),
+  table.footer(table.hline(), [F1], [F2]),
+  table.hline(),
+  [1], [2], [3],
+  [4],
+)
+
+#table(
+  columns: 2,
+  align: (c, r) => center,
+  [X], [Y], [Z],
+)
+
+#grid(
+  columns: (1fr, 50pt),
+  grid.header([GH1], [GH2], grid.hline()),
+  grid.footer(grid.hline(), [GF1], [GF2]),
+  grid.hline(),
+  [G1], [G2], [G3],
+)
+
+#figure(
+  grid(
+    columns: 1,
+    grid.header(image("ok.jpeg"), grid.hline()),
+    grid.footer(grid.hline(), image("bad.svg")),
+    block(image("good.svg", alt: "good")),
+  ),
+  caption: [Картинки внутри grid в figure],
+) <fig_grid_imgs>
+
+#figure(
+  text(size: 8pt)[#align(center)[#box[#table(columns: 2, [T1], [T2], [T3], [T4])]]],
+  caption: [Таблица в фигуре],
+  kind: table,
+) <fig_tbl>
+
+#figure(
+  align(center)[#pad(1pt)[#box[#stack(
+    spacing: 2pt,
+    link("https://example.com", image("bad.svg", alt: "bad svg")),
+    grid(
+      columns: 1,
+      grid.header([H]),
+      grid.footer([F]),
+      grid.hline(),
+      image("ok.jpeg"),
+    ),
+  )]]],
+  caption: [Комбинированная фигура],
+) <fig_combo>
+
+#image("bad.svg", alt: "standalone bad svg")
+#image.decode(bytes((0x47, 0x49, 0x46, 0x38, 0x39, 0x61)), format: "gif")
+#image.decode(bytes((0xff, 0xd8, 0xff, 0xe0)), format: "jpg")
+
+/ Термин 1: Описание 1
+/ Термин 2: Описание 2
+
+1. Нумерованный пункт один
+2. Нумерованный пункт два
+
+где: $a$ — параметр один;\
+$b$ — параметр два.
+
+#list(
+  [Элемент списка без точки],
+)
+
+Продолжение открытого пункта списка.
+
+#list([Второй список с точкой.])
+
+#metadata((other: 42))
+
+#pagebreak()
+
+= Приложения
+== Дополнение А
+== Дополнение Б
+== Дополнение В
+== Дополнение Г
+== Дополнение Д
+== Дополнение Е
+== Дополнение Ж
+== Дополнение И
+== Дополнение К
+== Дополнение Л
+== Дополнение М
+== Дополнение сверх лимита
+
+= Заключение
+
+#bibitem("k1", [Acme Guide, 2026.])
+"##,
+    );
+
+    std::fs::write(
+        fixture.root().join("bad.svg"),
+        b"<svg width=\"0\" height=\"0\"/>",
+    )
+    .expect("write bad svg");
+    std::fs::write(
+        fixture.root().join("good.svg"),
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12" fill="red"/></svg>"#,
+    )
+    .expect("write good svg");
+    let jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9";
+    std::fs::write(fixture.root().join("ok.jpeg"), jpeg).expect("write jpeg");
+
+    let xml = read_document_xml(&fixture.compile());
+    assert!(xml.contains("Моё содержание"), "{xml}");
+    assert!(xml.contains("Приложение М"), "{xml}");
+    assert!(xml.contains("ЗАКЛЮЧЕНИЕ"), "{xml}");
+}

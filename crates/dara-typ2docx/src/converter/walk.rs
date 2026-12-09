@@ -330,37 +330,7 @@ fn walk_into(content: &Content, out: &mut Vec<Block>, pending: &mut Vec<Run>, al
 
     if let Some(img) = content.to_packed::<ImageElem>() {
         flush_pending(pending, out, align);
-        let (source_path, extension) =
-            image_source_info(&img.source.source, img.source.derived.data.as_slice());
-        let raw_bytes = img.source.derived.data.to_vec();
-        // SVG → PNG: см. svg_raster::svg_to_png. MS Word рендерит SVG
-        // нестабильно, поэтому растеризуем до записи в word/media.
-        // Python-компилятор делает то же через cairosvg.
-        let (final_extension, final_bytes) = if extension == "svg" {
-            match crate::svg_raster::svg_to_png(&raw_bytes) {
-                Ok(png) => ("png".to_string(), png),
-                Err(err) => {
-                    log::warn!(
-                        "SVG → PNG не удалась для {source_path}: {err:#}; \
-                         оставляю исходный SVG (Word может не открыть)"
-                    );
-                    (extension, raw_bytes)
-                }
-            }
-        } else {
-            (extension, raw_bytes)
-        };
-        out.push(Block::Image {
-            source_path,
-            alt: img
-                .alt
-                .as_option()
-                .as_ref()
-                .and_then(|opt| opt.as_ref())
-                .map(|e| e.to_string()),
-            extension: final_extension,
-            bytes: final_bytes,
-        });
+        out.push(image_block(img));
         return;
     }
 
@@ -427,14 +397,7 @@ fn flush_pending(pending: &mut Vec<Run>, out: &mut Vec<Block>, align: Align) {
     let mut runs = std::mem::take(pending);
     merge_text(&mut runs);
     trim_space_runs(&mut runs);
-    if runs.is_empty() {
-        return;
-    }
-    let only_space = runs.iter().all(|r| match r {
-        Run::Text { text, .. } => text.chars().all(|c| c.is_whitespace()),
-        _ => false,
-    });
-    if !only_space {
+    if !runs.is_empty() {
         out.push(Block::Paragraph { runs, align });
     }
 }

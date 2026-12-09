@@ -389,7 +389,7 @@ fn push_bookmark_separator(out: &mut String) {
 }
 
 fn cyrillic_bookmark_part(c: char) -> Option<&'static str> {
-    let lower = c.to_lowercase().next()?;
+    let lower = c.to_lowercase().next().unwrap_or(c);
     Some(match lower {
         'а' => "a",
         'б' => "b",

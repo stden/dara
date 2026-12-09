@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 use parking_lot::Mutex;
 use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime};
@@ -91,6 +91,15 @@ impl ProjectWorld {
         entry: &Path,
         options: WorldOptions,
     ) -> Result<Self> {
+        Self::new_with_fonts(project_root, entry, options, &mut typst_assets::fonts())
+    }
+
+    fn new_with_fonts(
+        project_root: &Path,
+        entry: &Path,
+        options: WorldOptions,
+        base_fonts: &mut dyn Iterator<Item = &[u8]>,
+    ) -> Result<Self> {
         let project_root = project_root.to_path_buf();
 
         // Относительный путь от project_root к entry — это VirtualPath.
@@ -101,8 +110,7 @@ impl ProjectWorld {
         let vp = VirtualPath::new(rel);
         let main_id = FileId::new(None, vp);
 
-        let (book, fonts) =
-            load_fonts(options.load_system_fonts).context("не удалось собрать индекс шрифтов")?;
+        let (book, fonts) = load_fonts(options.load_system_fonts, base_fonts)?;
 
         Ok(Self {
             project_root,
@@ -216,17 +224,15 @@ fn civil_from_days(days_since_epoch: i64) -> (i32, u8, u8) {
     (year as i32, m as u8, d as u8)
 }
 
-/// Return current UTC (or fixed-hour offset) `(year, month, day, hour, minute, second)`.
-///
-/// Rejects offsets outside `-23..=23` hours.
-pub(crate) fn utc_now_parts(offset_hours: Option<i64>) -> Option<(i32, u8, u8, u8, u8, u8)> {
+fn utc_parts_from_unix_secs(
+    unix_secs: i64,
+    offset_hours: Option<i64>,
+) -> Option<(i32, u8, u8, u8, u8, u8)> {
     let offset_secs = match offset_hours {
         Some(hours) if (-23..=23).contains(&hours) => hours * 3_600,
         Some(_) => return None,
         None => 0,
     };
-    let unix_secs =
-        i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?;
     let shifted = unix_secs.checked_add(offset_secs)?;
     let days = shifted.div_euclid(86_400);
     let secs_of_day = shifted.rem_euclid(86_400) as u32;
@@ -237,25 +243,43 @@ pub(crate) fn utc_now_parts(offset_hours: Option<i64>) -> Option<(i32, u8, u8, u
     Some((year, month, day, hour, minute, second))
 }
 
+/// Return current UTC (or fixed-hour offset) `(year, month, day, hour, minute, second)`.
+///
+/// Rejects offsets outside `-23..=23` hours.
+pub(crate) fn utc_now_parts(offset_hours: Option<i64>) -> Option<(i32, u8, u8, u8, u8, u8)> {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    utc_parts_from_unix_secs(secs, offset_hours)
+}
+
 /// Собирает FontBook + слоты шрифтов из встроенного набора typst-assets
 /// плюс системных шрифтов из стандартных каталогов ОС.
-fn load_fonts(load_system_fonts: bool) -> Result<(FontBook, Vec<FontSlot>)> {
+fn load_fonts(
+    load_system_fonts: bool,
+    base_fonts: &mut dyn Iterator<Item = &[u8]>,
+) -> Result<(FontBook, Vec<FontSlot>)> {
+    let dirs = if load_system_fonts {
+        system_font_dirs()
+    } else {
+        Vec::new()
+    };
+    load_fonts_from(base_fonts, &dirs)
+}
+
+fn load_fonts_from(
+    base_fonts: &mut dyn Iterator<Item = &[u8]>,
+    font_dirs: &[PathBuf],
+) -> Result<(FontBook, Vec<FontSlot>)> {
     let mut book = FontBook::new();
     let mut slots: Vec<FontSlot> = Vec::new();
 
-    // 1. Встроенные typst-assets — стабильная fallback-коллекция.
-    for bytes in typst_assets::fonts() {
+    for bytes in base_fonts {
         add_font_family(&mut book, &mut slots, Arc::new(bytes.to_vec()));
     }
-
-    // 2. Системные шрифты нужны для layout-прохода typst::compile (PAGEREF-
-    //    карта). Для docx-only пути typst-eval строит Content без layout-метрик,
-    //    а Word получит шрифты из styles.xml; пропуск рекурсивного обхода
-    //    /usr/share/fonts заметно ускоряет обычную сборку VKR.docx.
-    if load_system_fonts {
-        for dir in system_font_dirs() {
-            collect_fonts_from_dir(&dir, &mut book, &mut slots);
-        }
+    for dir in font_dirs {
+        collect_fonts_from_dir(dir, &mut book, &mut slots);
     }
 
     if slots.is_empty() {
@@ -274,10 +298,12 @@ fn system_font_dirs() -> Vec<PathBuf> {
         PathBuf::from("/usr/share/fonts"),
         PathBuf::from("/usr/local/share/fonts"),
     ];
-    if let Ok(home) = std::env::var("HOME") {
-        dirs.push(Path::new(&home).join(".local/share/fonts"));
-        dirs.push(Path::new(&home).join(".fonts"));
-    }
+    dirs.extend(std::env::var("HOME").iter().flat_map(|home| {
+        [
+            Path::new(home).join(".local/share/fonts"),
+            Path::new(home).join(".fonts"),
+        ]
+    }));
     dirs
 }
 
@@ -330,6 +356,7 @@ mod tests {
     fn civil_from_days_handles_epoch_leap_day_and_negative_days() {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(-1), (1969, 12, 31));
+        assert_eq!(civil_from_days(-719_469), (0, 2, 29));
         assert_eq!(civil_from_days(19_782), (2024, 2, 29));
     }
 
@@ -339,5 +366,102 @@ mod tests {
         assert!(utc_now_parts(Some(3)).is_some());
         assert_eq!(utc_now_parts(Some(24)), None);
         assert_eq!(utc_now_parts(Some(-24)), None);
+        assert_eq!(utc_parts_from_unix_secs(i64::MAX, Some(1)), None);
+    }
+
+    #[test]
+    fn project_world_handles_paths_packages_fonts_today_and_bibitems() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let entry = tmp.path().join("main.typ");
+        std::fs::write(
+            &entry,
+            "= Title\n\n#bibitem(\"k1\", [Acme Doc])\n#bibitem(\"k1\", [Duplicate Key])\n",
+        )
+        .expect("write");
+        let outside = Path::new("/tmp/outside-entry.typ");
+
+        let world = ProjectWorld::new_with_options(
+            tmp.path(),
+            outside,
+            WorldOptions {
+                load_system_fonts: false,
+            },
+        )
+        .expect("fallback strip_prefix path");
+        assert_eq!(
+            world.main().vpath().as_rootless_path(),
+            Path::new("outside-entry.typ")
+        );
+
+        let pkg_id = FileId::new(
+            Some(typst::syntax::package::PackageSpec {
+                namespace: "preview".into(),
+                name: "acme".into(),
+                version: typst::syntax::package::PackageVersion {
+                    major: 0,
+                    minor: 1,
+                    patch: 0,
+                },
+            }),
+            VirtualPath::new("lib.typ"),
+        );
+        assert!(world.source(pkg_id).is_err());
+        assert!(world.file(pkg_id).is_err());
+
+        let ok_world = ProjectWorld::new(tmp.path(), &entry).expect("world with system fonts");
+        assert!(ok_world.source(ok_world.main()).is_ok());
+        assert!(
+            ok_world
+                .source(FileId::new(None, VirtualPath::new("no_such_src.typ")))
+                .is_err()
+        );
+        // Exercise cached and missing `file(id)` paths directly.
+        assert!(ok_world.file(ok_world.main()).is_ok());
+        assert!(ok_world.file(ok_world.main()).is_ok());
+        assert!(
+            ok_world
+                .file(FileId::new(None, VirtualPath::new("no_such_asset.bin")))
+                .is_err()
+        );
+        assert_eq!(ok_world.bibitems().len(), 1);
+        assert!(ok_world.font(0).is_some());
+        assert!(ok_world.font(99_999).is_none());
+        assert!(ok_world.today(None).is_some());
+        assert!(ok_world.today(Some(2)).is_some());
+        assert!(ok_world.today(Some(25)).is_none());
+
+        // Trigger FontSlot::get() initialization closure explicitly.
+        let sample_font = Bytes::new(typst_assets::fonts().next().expect("asset font").to_vec());
+        let slot = FontSlot {
+            bytes: sample_font.clone(),
+            index: 0,
+            font: once_cell::sync::OnceCell::new(),
+        };
+        assert!(slot.get().is_some());
+
+        // Exercise load_fonts_from and ProjectWorld::new_with_fonts on empty and custom font dirs.
+        assert!(
+            ProjectWorld::new_with_fonts(
+                tmp.path(),
+                &entry,
+                WorldOptions {
+                    load_system_fonts: false,
+                },
+                &mut std::iter::empty(),
+            )
+            .is_err()
+        );
+        assert!(load_fonts_from(&mut std::iter::empty(), &[]).is_err());
+        let font_dir = tmp.path().join("fonts/nested");
+        std::fs::create_dir_all(&font_dir).expect("mkdir");
+        std::fs::write(font_dir.join("ignore.txt"), b"not a font").expect("write txt");
+        std::fs::write(font_dir.join("custom.ttf"), sample_font.as_slice()).expect("write ttf");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/nonexistent/broken-font.ttf", font_dir.join("broken.ttf"))
+            .expect("symlink");
+        let (_, custom_slots) =
+            load_fonts_from(&mut std::iter::empty(), &[tmp.path().join("fonts")])
+                .expect("load dir");
+        assert!(!custom_slots.is_empty());
     }
 }

@@ -41,12 +41,10 @@ jobs:
         run: cargo doc --workspace --all-features --no-deps
       - name: Check advisories, bans, licenses, and sources
         run: cargo deny check
-      - name: Enforce 100% line coverage across core Rust library crates
+      - name: Enforce 100% line coverage across all Rust crates
         run: >
-          cargo llvm-cov --workspace --exclude dara-bdd --exclude dara-typ2docx
+          cargo llvm-cov --workspace --exclude dara-bdd
           --fail-under-lines 100 --summary-only
-      - name: Enforce line coverage floor for dara-typ2docx
-        run: cargo llvm-cov -p dara-typ2docx --fail-under-lines 75 --summary-only
 
   python:
     name: Python SSOT (ruff, mypy, pytest 100% cov, drift check, bench)

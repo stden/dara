@@ -331,14 +331,11 @@ fn split_text_for_cites(text: &str, style: TextStyle, size: Option<u32>) -> Vec<
     let mut rest = text;
     while let Some(pos) = rest.find(open) {
         if pos > 0 {
-            let head = &rest[..pos];
-            if !head.is_empty() {
-                out.push(Run::Text {
-                    text: head.to_string(),
-                    style,
-                    size,
-                });
-            }
+            out.push(Run::Text {
+                text: rest[..pos].to_string(),
+                style,
+                size,
+            });
         }
         let after_open = &rest[pos + open.len()..];
         let Some(end) = after_open.find(close) else {

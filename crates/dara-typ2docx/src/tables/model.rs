@@ -67,17 +67,15 @@ impl Table {
             }
             current.push(body_row.clone());
         }
-        if !current.is_empty() || parts.is_empty() {
-            let kind = if parts.is_empty() {
-                TablePartKind::First
-            } else {
-                TablePartKind::Continuation
-            };
-            parts.push(TablePart {
-                rows: current,
-                kind,
-            });
-        }
+        let kind = if parts.is_empty() {
+            TablePartKind::First
+        } else {
+            TablePartKind::Continuation
+        };
+        parts.push(TablePart {
+            rows: current,
+            kind,
+        });
 
         // Собираем строки каждой части: шапка/номера спереди.
         for part in parts.iter_mut() {
@@ -125,7 +123,7 @@ impl Table {
     pub fn to_docx_xml(
         &self,
         usable: u32,
-        render_cell: &mut impl FnMut(&Cell, bool) -> String,
+        render_cell: &mut dyn FnMut(&Cell, bool) -> String,
     ) -> String {
         let usable = if self.needs_landscape() {
             LANDSCAPE_USABLE
@@ -157,7 +155,7 @@ impl Table {
         s: &mut String,
         rows: &[Row],
         widths: &[u32],
-        render_cell: &mut impl FnMut(&Cell, bool) -> String,
+        render_cell: &mut dyn FnMut(&Cell, bool) -> String,
     ) {
         // Порядок дочерних элементов tblPr фиксирован CT_TblPrBase:
         // tblW (#6) → tblBorders (#10) → tblLayout (#12) →

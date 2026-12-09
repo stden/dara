@@ -275,3 +275,308 @@
         assert!(xml.contains("Smith"));
         assert!(xml.contains("<w:bookmarkStart"));
     }
+
+    #[test]
+    fn covers_v1_builder_edge_cases_toc_runs_bookmarks_images_and_package() {
+        use crate::converter::LayoutInfo;
+        use std::collections::HashMap;
+
+        assert_eq!(format_utc_iso8601(None), "1970-01-01T00:00:00Z");
+
+        // Prepare state with missing and present labels/cites to test resolved + unresolved paths.
+        let mut state = NumberingState::default();
+        state.cite_index.insert("src-1".into(), 1);
+        state.labels.insert(
+            "sec1".into(),
+            ResolvedLabel {
+                label: "1".into(),
+                full_text: "глава 1".into(),
+                ref_text: "1".into(),
+                prefix: "1".into(),
+            },
+        );
+        state.labels.insert(
+            "sub_no_page".into(),
+            ResolvedLabel {
+                label: "1.1".into(),
+                full_text: "§ 1.1".into(),
+                ref_text: "1.1".into(),
+                prefix: "1.1 ".into(),
+            },
+        );
+        state.labels.insert(
+            "src-1".into(),
+            ResolvedLabel {
+                label: "1".into(),
+                full_text: "[1]".into(),
+                ref_text: "[1]".into(),
+                prefix: String::new(),
+            },
+        );
+
+        let mut page_map = HashMap::new();
+        page_map.insert("sec1".into(), 3);
+        let layout = LayoutInfo {
+            label_to_page: page_map,
+            total_pages: 5,
+        };
+
+        // Cover every Cyrillic transliteration letter + collisions + digit-leading + empty bookmark
+        let cyr_label = "абвгдеёжзийклмнопрстуфхцчшщъыьэюя";
+        let coll_a = "duplicate_long_bookmark_name_prefix_alpha_01";
+        let coll_b = "duplicate_long_bookmark_name_prefix_alpha_02";
+
+        let doc = Document {
+            blocks: vec![
+                // Title page runs: normal paragraph + HorizontalRule before PageBreak clears on_title_page
+                Block::Paragraph {
+                    runs: vec![
+                        Run::Text {
+                            text: "Underlined sized".into(),
+                            style: crate::ir::TextStyle::Underline,
+                            size: Some(24),
+                        },
+                        Run::Code("fn_title".into()),
+                        Run::LineBreak,
+                        Run::InlineMath(crate::math_handler::MathNode::Ident("m".into())),
+                        Run::text("Title"),
+                        Run::Hyperlink {
+                            url: "https://example.com".into(),
+                            body: vec![
+                                Run::LineBreak,
+                                Run::Ref { target: "sec1".into() },
+                                Run::Ref { target: "missing_ref".into() },
+                                Run::Cite { key: "src-1".into() },
+                                Run::Cite { key: "missing_cite".into() },
+                                Run::CiteGroup {
+                                    keys: vec!["src-1".into(), "missing_cite".into()],
+                                },
+                                Run::Hyperlink {
+                                    url: "https://example.org".into(),
+                                    body: vec![Run::text("nested")],
+                                },
+                            ],
+                        },
+                        Run::Hyperlink {
+                            url: "https://example.net".into(),
+                            body: Vec::new(),
+                        },
+                        Run::Ref { target: "src-1".into() },
+                        Run::Ref { target: "unknown_ref".into() },
+                        Run::Cite { key: "missing_cite".into() },
+                        Run::CiteGroup {
+                            keys: vec!["src-1".into(), "missing_cite".into()],
+                        },
+                    ],
+                    align: Align::Right,
+                },
+                Block::HorizontalRule,
+                Block::PageBreak,
+                Block::HorizontalRule,
+                Block::PageBreak,
+                // TOC with title runs and depth filtering (levels 1, 2, 3, 4)
+                Block::Toc {
+                    title_runs: vec![Run::text("СОДЕРЖАНИЕ")],
+                    depth: 3,
+                },
+                Block::Toc {
+                    title_runs: Vec::new(),
+                    depth: 2,
+                },
+                // Both-aligned normal paragraph after title page clears on_title_page (headings.rs:149)
+                Block::Paragraph {
+                    runs: vec![Run::text("Обычный абзац с красной строкой.")],
+                    align: Align::Both,
+                },
+                // Headings H1..H3, unnumbered H1, appendix marker, heading runs variants
+                Block::Heading {
+                    level: 1,
+                    runs: vec![
+                        Run::text("Введение "),
+                        Run::Code("code".into()),
+                        Run::LineBreak,
+                        Run::InlineMath(crate::math_handler::MathNode::Ident("x".into())),
+                        Run::Hyperlink {
+                            url: "https://example.com".into(),
+                            body: vec![Run::text("link")],
+                        },
+                        Run::Ref { target: "sec1".into() },
+                        Run::Ref { target: "missing".into() },
+                        Run::Cite { key: "src-1".into() },
+                        Run::CiteGroup {
+                            keys: vec!["src-1".into()],
+                        },
+                    ],
+                    label: None,
+                    numbered: false,
+                },
+                Block::Heading {
+                    level: 1,
+                    runs: vec![Run::text("Основы")],
+                    label: Some("sec1".into()),
+                    numbered: true,
+                },
+                Block::Heading {
+                    level: 1,
+                    runs: vec![Run::text("Приложение А")],
+                    label: Some("app_a".into()),
+                    numbered: false,
+                },
+                Block::Heading {
+                    level: 2,
+                    runs: vec![Run::text("Подраздел")],
+                    label: Some("sub_no_page".into()),
+                    numbered: true,
+                },
+                Block::Heading {
+                    level: 2,
+                    runs: vec![Run::text("Без номера H2")],
+                    label: Some("a-!".into()),
+                    numbered: false,
+                },
+                Block::Heading {
+                    level: 3,
+                    runs: vec![Run::text("Пункт 3")],
+                    label: Some(cyr_label.into()),
+                    numbered: true,
+                },
+                Block::Heading {
+                    level: 4,
+                    runs: vec![Run::text("Глубокий H4")],
+                    label: Some(coll_a.into()),
+                    numbered: true,
+                },
+                Block::Heading {
+                    level: 4,
+                    runs: vec![Run::text("Глубокий H4b")],
+                    label: Some("---".into()),
+                    numbered: true,
+                },
+                Block::Heading {
+                    level: 5,
+                    runs: vec![Run::text("Цифровой H5")],
+                    label: Some("999digits".into()),
+                    numbered: true,
+                },
+                // Equations: with number, without number+with label, and without number+without label
+                Block::Equation {
+                    math: crate::math_handler::MathNode::Ident("n".into()),
+                    label: Some("eq_num".into()),
+                    number: Some("1.1".into()),
+                },
+                Block::Equation {
+                    math: crate::math_handler::MathNode::Ident("a".into()),
+                    label: Some("eq_lbl".into()),
+                    number: None,
+                },
+                Block::Equation {
+                    math: crate::math_handler::MathNode::Ident("b".into()),
+                    label: None,
+                    number: None,
+                },
+                // Figure without caption AND figure with caption+number (blocks.rs:73)
+                Block::Figure {
+                    caption: Some(vec![Run::text("Подпись с номером")]),
+                    body: Vec::new(),
+                    label: None,
+                    number: Some("1.1".into()),
+                },
+                Block::Figure {
+                    caption: None,
+                    body: vec![
+                        Block::Paragraph {
+                            runs: vec![Run::text("Nested paragraph")],
+                            align: Align::Left,
+                        },
+                        Block::Image {
+                            source_path: "embedded-image".into(),
+                            alt: Some("inline empty".into()),
+                            extension: "svg".into(),
+                            bytes: Vec::new(),
+                        },
+                        Block::Image {
+                            source_path: "".into(),
+                            alt: None,
+                            extension: "svg".into(),
+                            bytes: b"<svg/>".to_vec(),
+                        },
+                        Block::Image {
+                            source_path: "bad.png".into(),
+                            alt: None,
+                            extension: "png".into(),
+                            bytes: png_with_size(0, 0),
+                        },
+                    ],
+                    label: Some("999digits".into()),
+                    number: None,
+                },
+                // Table with caption+number (blocks.rs:43) and numeric cell containing Code, LineBreak, Hyperlink, Ref
+                Block::Table {
+                    header: crate::tables::TableHeader::Absent,
+                    borders: crate::tables::TableBorders::Visible,
+                    columns: vec![crate::tables::ColSpec::Fixed(2000)],
+                    rows: vec![vec![TableCell {
+                        runs: vec![
+                            Run::Code("12,3%".into()),
+                            Run::LineBreak,
+                            Run::Hyperlink {
+                                url: "https://example.com".into(),
+                                body: vec![Run::text(" 34")],
+                            },
+                            Run::Ref { target: "sec1".into() },
+                        ],
+                        align: Align::Left,
+                    }]],
+                    caption: Some(vec![Run::text("Таблица")]),
+                    label: Some(coll_a.into()),
+                    number: Some("1.1".into()),
+                },
+                // Second bookmark colliding on 40-char truncated prefix + unindexed BibItem
+                Block::BibItem(crate::ir::BibEntry {
+                    key: coll_b.into(),
+                    runs: vec![Run::text("Unindexed source.")],
+                }),
+                Block::Flowchart(crate::ir::FlowchartSpec {
+                    nodes: vec![
+                        crate::ir::FlowchartNode {
+                            id: "a".into(),
+                            label: "Start".into(),
+                            shape: crate::ir::FlowchartShape::Rect,
+                            col: 0.0,
+                            row: 0.0,
+                            w: 1.0,
+                            h: 1.0,
+                        },
+                        crate::ir::FlowchartNode {
+                            id: "b".into(),
+                            label: "End".into(),
+                            shape: crate::ir::FlowchartShape::Ellipse,
+                            col: 0.0,
+                            row: 1.0,
+                            w: 1.0,
+                            h: 1.0,
+                        },
+                    ],
+                    edges: vec![crate::ir::FlowchartEdge {
+                        from: "a".into(),
+                        to: "b".into(),
+                        label: None,
+                    }],
+                    cell_w_cm: 4.0,
+                    cell_h_cm: 1.6,
+                }),
+            ],
+        };
+
+        let bytes = build_docx_full(&doc, &state, &DocMetadata::default(), Some(&layout))
+            .expect("build_docx_full succeeds");
+        let xml = read_part(&bytes, "word/document.xml");
+        assert!(xml.contains("СОДЕРЖАНИЕ"));
+        assert!(xml.contains("PAGEREF"));
+        assert!(xml.contains("ГЛАВА 1. ОСНОВЫ"));
+        assert!(xml.contains("w:jc w:val=\"right\""));
+        assert!(xml.contains("w:name=\"bm_999digits\""));
+        assert!(xml.contains("w:name=\"bm\""));
+        assert!(xml.contains("[?]"));
+        assert!(xml.contains("Unindexed source."));
+    }

@@ -289,4 +289,182 @@ mod tests {
         assert!(omml.contains("<m:begChr m:val=\"[\"/>"), "{omml}");
         assert!(omml.contains("<m:endChr m:val=\"]\"/>"), "{omml}");
     }
+
+    #[test]
+    fn symbol_lookup_covers_entire_table() {
+        let pairs = [
+            ("times", "\u{00D7}"),
+            ("cdot", "\u{22C5}"),
+            ("div", "\u{00F7}"),
+            ("pm", "\u{00B1}"),
+            ("mp", "\u{2213}"),
+            ("ast", "\u{2217}"),
+            ("star", "\u{22C6}"),
+            ("circ", "\u{2218}"),
+            ("oplus", "\u{2295}"),
+            ("otimes", "\u{2297}"),
+            ("leq", "\u{2264}"),
+            ("le", "\u{2264}"),
+            ("geq", "\u{2265}"),
+            ("ge", "\u{2265}"),
+            ("neq", "\u{2260}"),
+            ("ne", "\u{2260}"),
+            ("approx", "\u{2248}"),
+            ("equiv", "\u{2261}"),
+            ("sim", "\u{223C}"),
+            ("propto", "\u{221D}"),
+            ("arrow", "\u{2192}"),
+            ("arrow.r", "\u{2192}"),
+            ("arrow.l", "\u{2190}"),
+            ("arrow.l.r", "\u{2194}"),
+            ("arrow.r.double", "\u{21D2}"),
+            ("in", "\u{2208}"),
+            ("notin", "\u{2209}"),
+            ("subset", "\u{2282}"),
+            ("subseteq", "\u{2286}"),
+            ("cup", "\u{222A}"),
+            ("cap", "\u{2229}"),
+            ("emptyset", "\u{2205}"),
+            ("forall", "\u{2200}"),
+            ("exists", "\u{2203}"),
+            ("infinity", "\u{221E}"),
+            ("infty", "\u{221E}"),
+            ("sum", "\u{2211}"),
+            ("prod", "\u{220F}"),
+            ("integral", "\u{222B}"),
+            ("int", "\u{222B}"),
+            ("alpha", "\u{03B1}"),
+            ("beta", "\u{03B2}"),
+            ("gamma", "\u{03B3}"),
+            ("delta", "\u{03B4}"),
+            ("epsilon", "\u{03B5}"),
+            ("zeta", "\u{03B6}"),
+            ("eta", "\u{03B7}"),
+            ("theta", "\u{03B8}"),
+            ("iota", "\u{03B9}"),
+            ("kappa", "\u{03BA}"),
+            ("lambda", "\u{03BB}"),
+            ("mu", "\u{03BC}"),
+            ("nu", "\u{03BD}"),
+            ("xi", "\u{03BE}"),
+            ("pi", "\u{03C0}"),
+            ("rho", "\u{03C1}"),
+            ("sigma", "\u{03C3}"),
+            ("tau", "\u{03C4}"),
+            ("phi", "\u{03C6}"),
+            ("chi", "\u{03C7}"),
+            ("psi", "\u{03C8}"),
+            ("omega", "\u{03C9}"),
+            ("Alpha", "\u{0391}"),
+            ("Beta", "\u{0392}"),
+            ("Gamma", "\u{0393}"),
+            ("Delta", "\u{0394}"),
+            ("Theta", "\u{0398}"),
+            ("Lambda", "\u{039B}"),
+            ("Xi", "\u{039E}"),
+            ("Pi", "\u{03A0}"),
+            ("Sigma", "\u{03A3}"),
+            ("Phi", "\u{03A6}"),
+            ("Psi", "\u{03A8}"),
+            ("Omega", "\u{03A9}"),
+            ("dif", "d"),
+            ("partial", "\u{2202}"),
+            ("nabla", "\u{2207}"),
+        ];
+        for (name, expected) in pairs {
+            assert_eq!(symbol_lookup(name), Some(expected), "failed for {name}");
+        }
+        assert_eq!(symbol_lookup("nonexistent_sym"), None);
+    }
+
+    #[test]
+    fn math_node_text_sup_roots_chained_scripts_and_linear_formatting() {
+        let txt = MathNode::Text("note".into());
+        assert!(txt.to_omml_inline().contains("note"));
+
+        // Chained Sub, Sup, SubSup, Delim("("," )"), Root(Some/None), Space
+        let chained = MathNode::Row(vec![
+            MathNode::Sup(
+                Box::new(MathNode::Sub(
+                    Box::new(MathNode::Ident("x".into())),
+                    Box::new(MathNode::Delim {
+                        open: "(".into(),
+                        close: ")".into(),
+                        body: Box::new(MathNode::Ident("i".into())),
+                    }),
+                )),
+                Box::new(MathNode::Number("2".into())),
+            ),
+            MathNode::Space,
+            MathNode::Sub(
+                Box::new(MathNode::SubSup(
+                    Box::new(MathNode::Ident("y".into())),
+                    Box::new(MathNode::Ident("a".into())),
+                    Box::new(MathNode::Ident("b".into())),
+                )),
+                Box::new(MathNode::Ident("c".into())),
+            ),
+            MathNode::Space,
+            MathNode::Sup(
+                Box::new(MathNode::Sup(
+                    Box::new(MathNode::Ident("z".into())),
+                    Box::new(MathNode::Number("1".into())),
+                )),
+                Box::new(MathNode::Number("2".into())),
+            ),
+            MathNode::Space,
+            MathNode::Root {
+                degree: Some(Box::new(MathNode::Number("3".into()))),
+                radicand: Box::new(MathNode::Ident("k".into())),
+            },
+            MathNode::Space,
+            MathNode::Root {
+                degree: None,
+                radicand: Box::new(MathNode::Ident("m".into())),
+            },
+            MathNode::Space,
+            MathNode::Delim {
+                open: "[".into(),
+                close: "]".into(),
+                body: Box::new(MathNode::Ident("p".into())),
+            },
+        ]);
+        let linear = chained.to_linear_text();
+        assert!(linear.contains("x_i^2"), "{linear}");
+        assert!(linear.contains("y_a^b_c"), "{linear}");
+        assert!(linear.contains("z^1^2"), "{linear}");
+        assert!(linear.contains("root_3(k)"), "{linear}");
+        assert!(linear.contains("sqrt(m)"), "{linear}");
+        assert!(linear.contains("[p]"), "{linear}");
+
+        // Standalone SubSup linear text (lines 197-201)
+        let standalone_ss = MathNode::SubSup(
+            Box::new(MathNode::Ident("P".into())),
+            Box::new(MathNode::Ident("i".into())),
+            Box::new(MathNode::Number("2".into())),
+        );
+        assert_eq!(standalone_ss.to_linear_text(), "P_i^2");
+
+        let mut children_buf = String::new();
+        MathNode::Row(vec![MathNode::Ident("a".into()), MathNode::Space])
+            .write_children(&mut children_buf);
+        assert!(children_buf.contains(">a<"));
+
+        // Exercise strip_chained_simple_subscript_parentheses branches directly:
+        // 1) simple subscript followed by `_`
+        assert_eq!(
+            strip_chained_simple_subscript_parentheses("x_(a, b)_c"),
+            "x_a, b_c"
+        );
+        // 2) non-simple subscript or not followed by `_` -> preserves `_(...)`
+        assert_eq!(
+            strip_chained_simple_subscript_parentheses("x_(a+b)_c"),
+            "x_(a+b)_c"
+        );
+        // 3) unclosed `_(`
+        assert_eq!(
+            strip_chained_simple_subscript_parentheses("x_(unclosed"),
+            "x_(unclosed"
+        );
+    }
 }

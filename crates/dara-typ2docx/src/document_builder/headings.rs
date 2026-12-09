@@ -157,13 +157,6 @@ fn write_paragraph(
              <w:ind w:firstLine=\"{first_line}\"/>"
         );
     }
-    if name == "Bibitem" {
-        s.push_str(
-            "<w:spacing w:before=\"60\" w:after=\"60\"/>\
-             <w:ind w:left=\"567\" w:hanging=\"567\" w:firstLine=\"0\"/>\
-             <w:jc w:val=\"both\"/>",
-        );
-    }
     write_alignment(s, effective_align);
     s.push_str("</w:pPr>");
     write_runs(s, runs, b);

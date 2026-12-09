@@ -194,4 +194,62 @@ mod tests {
         // При этом таблица всё равно разбивается на части.
         assert!(xml.matches("<w:tbl>").count() >= 2);
     }
+
+    #[test]
+    fn covers_empty_table_zero_fr_sum_fixed_targets_and_nowrap_variants() {
+        // 1. Empty body triggers `if !current.is_empty() || parts.is_empty()` with empty current.
+        let empty = Table {
+            number: "1.1".into(),
+            columns: vec![ColSpec::Fixed(2000), ColSpec::Fixed(2000)],
+            header: vec![row(&["A", "B"])],
+            body: Vec::new(),
+            borders: TableBorders::Hidden,
+        };
+        let parts = empty.split_into_parts(&[3000, 3000]);
+        assert_eq!(parts.len(), 1);
+        assert!(is_nowrap_cell(&Cell {
+            runs: vec![Run::Code("12%".into()), Run::LineBreak, Run::text(" 34")],
+            align: Align::Left,
+        }));
+        assert!(!is_nowrap_cell(&Cell {
+            runs: vec![Run::Ref {
+                target: "x".into()
+            }],
+            align: Align::Left,
+        }));
+        assert!(!is_nowrap_cell(&cell("123 abc")));
+
+        // 2. fr_sum == 0.0 (Fraction(0.0)) and Fixed-only underflow (flexible.is_empty()).
+        let cols_zero_fr = vec![ColSpec::Fixed(2000), ColSpec::Fraction(0.0)];
+        let w1 = resolve_widths(&cols_zero_fr, PORTRAIT_USABLE, &[], &[]);
+        assert_eq!(w1.iter().sum::<u32>(), PORTRAIT_USABLE);
+
+        let cols_fixed_underflow = vec![ColSpec::Fixed(1000), ColSpec::Fixed(1000)];
+        let w2 = resolve_widths(&cols_fixed_underflow, PORTRAIT_USABLE, &[], &[]);
+        assert_eq!(w2.iter().sum::<u32>(), PORTRAIT_USABLE);
+
+        // 3. Auto column width uses Code and non-text runs cleanly.
+        let auto_header = vec![Row {
+            cells: vec![Cell {
+                runs: vec![Run::Code("fn_name".into()), Run::LineBreak],
+                align: Align::Left,
+            }],
+            kind: TableRowKind::Header,
+        }];
+        let w3 = resolve_widths(&[ColSpec::Auto], PORTRAIT_USABLE, &auto_header, &[]);
+        assert_eq!(w3[0], (7 * CHAR_TWIPS).clamp(MIN_COL, AUTO_CAP));
+
+        // 4. Remainder distribution (`extra % targets.len() > 0`): 3 * 1000 = 3000; 9638 - 3000 = 6638; 6638 % 3 = 2.
+        let w_rem = resolve_widths(
+            &[
+                ColSpec::Fixed(1000),
+                ColSpec::Fixed(1000),
+                ColSpec::Fixed(1000),
+            ],
+            PORTRAIT_USABLE,
+            &[],
+            &[],
+        );
+        assert_eq!(w_rem.iter().sum::<u32>(), PORTRAIT_USABLE);
+    }
 }

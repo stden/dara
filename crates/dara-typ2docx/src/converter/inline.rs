@@ -203,19 +203,23 @@ fn collect_inline(
 fn merge_text(runs: &mut Vec<Run>) {
     let mut i = 0;
     while i + 1 < runs.len() {
-        let merge = matches!(
-            (&runs[i], &runs[i + 1]),
-            (
-                Run::Text { style: st1, size: s1, .. },
-                Run::Text { style: st2, size: s2, .. },
-            ) if st1 == st2 && s1 == s2
-        );
-        if merge {
-            let second = std::mem::replace(&mut runs[i + 1], Run::LineBreak);
-            if let (Run::Text { text: t1, .. }, Run::Text { text: t2, .. }) = (&mut runs[i], second)
-            {
-                t1.push_str(&t2);
-            }
+        let (left, right) = runs.split_at_mut(i + 1);
+        if let (
+            Run::Text {
+                text: t1,
+                style: st1,
+                size: s1,
+            },
+            Run::Text {
+                text: t2,
+                style: st2,
+                size: s2,
+            },
+        ) = (&mut left[i], &mut right[0])
+            && st1 == st2
+            && s1 == s2
+        {
+            t1.push_str(t2);
             runs.remove(i + 1);
         } else {
             i += 1;

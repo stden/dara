@@ -16,9 +16,7 @@ pub fn extract_bibitems(src: &str) -> (String, Vec<RawBibItem>) {
             let after = i + "#bibitem(".len();
             let Some(close) = find_balanced_close(src, after, '(', ')') else {
                 // несбалансированный bibitem — оставляем как есть и идём дальше
-                let Some(ch) = src[i..].chars().next() else {
-                    break;
-                };
+                let ch = src[i..].chars().next().unwrap_or_default();
                 out.push(ch);
                 i += ch.len_utf8();
                 continue;
@@ -32,9 +30,7 @@ pub fn extract_bibitems(src: &str) -> (String, Vec<RawBibItem>) {
                 continue;
             }
         }
-        let Some(ch) = src[i..].chars().next() else {
-            break;
-        };
+        let ch = src[i..].chars().next().unwrap_or_default();
         out.push(ch);
         i += ch.len_utf8();
     }

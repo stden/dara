@@ -11,9 +11,7 @@ cargo test --workspace --all-features
 cargo test -p dara-bdd
 cargo bench --workspace --no-run
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
-cargo llvm-cov --workspace --exclude dara-bdd --exclude dara-typ2docx \
-  --fail-under-lines 100 --summary-only
-cargo llvm-cov -p dara-typ2docx --fail-under-lines 75 --summary-only
+cargo llvm-cov --workspace --exclude dara-bdd --fail-under-lines 100 --summary-only
 
 if command -v cargo-deny >/dev/null 2>&1; then
   cargo deny check

@@ -1,9 +1,7 @@
     fn read_part(bytes: &[u8], name: &str) -> String {
         let reader = std::io::Cursor::new(bytes);
         let mut zip = zip::ZipArchive::new(reader).expect("валидный ZIP");
-        let mut f = zip
-            .by_name(name)
-            .unwrap_or_else(|_| panic!("в архиве нет {name}"));
+        let mut f = zip.by_name(name).expect("part present in archive");
         let mut s = String::new();
         f.read_to_string(&mut s).unwrap();
         s

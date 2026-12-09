@@ -376,3 +376,60 @@ impl Run {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ir_enums_and_helpers_cover_all_variants() {
+        assert_eq!(ListKind::Unordered.docx_style(), "ListBullet");
+        assert_eq!(ListKind::Ordered.docx_style(), "ListNumber");
+        assert_eq!(ListKind::Unordered.ooxml_num_id(), 1);
+        assert_eq!(ListKind::Ordered.ooxml_num_id(), 2);
+
+        assert_eq!(FlowchartShape::RoundRect.ooxml_prst(), "roundRect");
+        assert_eq!(FlowchartShape::Rhombus.ooxml_prst(), "diamond");
+        assert_eq!(FlowchartShape::Ellipse.ooxml_prst(), "ellipse");
+        assert_eq!(FlowchartShape::Parallelogram.ooxml_prst(), "parallelogram");
+
+        assert_eq!(
+            FlowchartShape::parse_alias("roundrect"),
+            Some(FlowchartShape::RoundRect)
+        );
+        assert_eq!(
+            FlowchartShape::parse_alias("diamond"),
+            Some(FlowchartShape::Rhombus)
+        );
+        assert_eq!(
+            FlowchartShape::parse_alias("ellipse"),
+            Some(FlowchartShape::Ellipse)
+        );
+        assert_eq!(
+            FlowchartShape::parse_alias("parallelogram"),
+            Some(FlowchartShape::Parallelogram)
+        );
+        assert_eq!(FlowchartShape::parse_alias("unknown"), None);
+
+        let all = TextStyle::Normal.with_bold().with_italic().with_underline();
+        assert_eq!(all, TextStyle::BoldItalicUnderline);
+        assert!(all.is_bold() && all.is_italic() && all.is_underline());
+        assert_eq!(TextStyle::from_flags(false, false), TextStyle::Normal);
+        assert_eq!(TextStyle::from_flags(true, true), TextStyle::BoldItalic);
+        assert_eq!(
+            TextStyle::from_flags_with_underline(false, false, true),
+            TextStyle::Underline
+        );
+        assert_eq!(
+            TextStyle::from_flags_with_underline(true, false, true),
+            TextStyle::BoldUnderline
+        );
+        assert_eq!(
+            TextStyle::from_flags_with_underline(false, true, true),
+            TextStyle::ItalicUnderline
+        );
+
+        let link = Run::hyperlink_url("https://example.com");
+        assert!(matches!(link, Run::Hyperlink { url, .. } if url == "https://example.com"));
+    }
+}

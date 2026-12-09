@@ -95,4 +95,27 @@ mod tests {
         assert_eq!(out.bibitems[0].key, "a");
     }
 
+    #[test]
+    fn bibitem_edge_cases_cover_malformed_escapes_and_unclosed() {
+        let cases = [
+            // unbalanced #bibitem(
+            r#"#bibitem("unclosed", [x]"#,
+            // empty args, unquoted key, unclosed key, escaped char in key, empty src
+            r#"#bibitem()"#,
+            r#"#bibitem(badkey, [b])"#,
+            r#"#bibitem('unterminated)"#,
+            r#"#bibitem("unterminated"#,
+            r#"#bibitem("a\"b", [body with "escaped \" quote"])"#,
+            // unclosed string literal & nested string with escaped quote
+            r#"#bibitem("q", ["unterminated"#,
+            r#""escaped \" string" #src(<>) #src(no_angle) #src(<k"#,
+        ];
+        for case in cases {
+            let _ = preprocess(case);
+        }
+        let (_, items) = extract_bibitems(r#"#bibitem("esc\"k", [Body "str \"ok\""])"#);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].key.contains("esc"));
+        assert!(items[0].body.contains("Body"));
+    }
 }

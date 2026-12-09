@@ -315,9 +315,10 @@ fn image_block(img: &typst::foundations::Packed<ImageElem>) -> Block {
         match crate::svg_raster::svg_to_png(&raw_bytes) {
             Ok(png) => ("png".to_string(), png),
             Err(err) => {
-                log::warn!(
+                let msg = format!(
                     "SVG → PNG не удалась для {source_path}: {err:#}; оставляю исходный SVG"
                 );
+                log::warn!("{msg}");
                 (extension, raw_bytes)
             }
         }

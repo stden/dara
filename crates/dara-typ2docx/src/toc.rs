@@ -98,7 +98,7 @@ mod tests {
                 },
                 Block::Heading {
                     level: 2,
-                    runs: vec![Run::text("§1.1")],
+                    runs: vec![Run::text("§1.1"), Run::Code("x".into())],
                     label: Some("s11".into()),
                     numbered: true,
                 },

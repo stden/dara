@@ -87,9 +87,16 @@ pub fn build_docx_v2(doc: &IrDocument) -> Result<Vec<u8>> {
     }
 
     let mut buf = std::io::Cursor::new(Vec::<u8>::new());
-    out.write(&mut buf)
+    write_docx_v2_to(&mut out, &mut buf).map(|()| buf.into_inner())
+}
+
+trait WriteSeek: std::io::Write + std::io::Seek {}
+impl<T: std::io::Write + std::io::Seek> WriteSeek for T {}
+
+fn write_docx_v2_to<'a>(out: &'a mut Docx<'a>, w: &mut dyn WriteSeek) -> Result<()> {
+    out.write(w)
         .map_err(|e| anyhow::anyhow!("docx-rust: write failed: {e}"))?;
-    Ok(buf.into_inner())
+    Ok(())
 }
 
 // ─── параграфы ────────────────────────────────────────────────────────
@@ -248,8 +255,121 @@ mod tests {
             .read_to_string(&mut document_xml)
             .expect("read document.xml");
         assert!(
-            document_xml.contains("Heading1") || document_xml.contains("Глава 1"),
+            document_xml.contains("Heading1"),
             "document.xml does not contain expected heading: {document_xml}"
         );
+    }
+
+    #[test]
+    fn build_docx_v2_covers_all_blocks_runs_and_write_error() {
+        use crate::ir::{BibEntry, FlowchartSpec, ListItem, ListKind, TextStyle};
+        use crate::math_handler::MathNode;
+        use crate::tables::{ColSpec, TableBorders, TableHeader};
+
+        let mut list_item = ListItem {
+            runs: vec![
+                IrRun::Text {
+                    text: "styled".into(),
+                    style: TextStyle::BoldItalicUnderline,
+                    size: Some(24),
+                },
+                IrRun::LineBreak,
+                IrRun::InlineMath(MathNode::Ident("x".into())),
+                IrRun::Code("code".into()),
+                IrRun::Hyperlink {
+                    url: "https://example.com".into(),
+                    body: vec![IrRun::text("link")],
+                },
+                IrRun::Ref {
+                    target: "fig1".into(),
+                },
+                IrRun::Cite { key: "src1".into() },
+                IrRun::CiteGroup {
+                    keys: vec!["src1".into(), "src2".into()],
+                },
+            ],
+            children: Vec::new(),
+            child_list_kind: None,
+        };
+        list_item.runs.push(IrRun::text("plain"));
+
+        let doc = IrDocument {
+            blocks: vec![
+                Block::List {
+                    kind: ListKind::Ordered,
+                    items: vec![list_item],
+                },
+                Block::Equation {
+                    math: MathNode::Ident("y".into()),
+                    label: None,
+                    number: None,
+                },
+                Block::Table {
+                    header: TableHeader::Absent,
+                    borders: TableBorders::Visible,
+                    columns: vec![ColSpec::Auto],
+                    rows: Vec::new(),
+                    caption: None,
+                    label: None,
+                    number: None,
+                },
+                Block::Figure {
+                    caption: None,
+                    body: Vec::new(),
+                    label: None,
+                    number: None,
+                },
+                Block::Image {
+                    source_path: "a.png".into(),
+                    alt: None,
+                    extension: "png".into(),
+                    bytes: Vec::new(),
+                },
+                Block::PageBreak,
+                Block::HorizontalRule,
+                Block::BibItem(BibEntry {
+                    key: "src1".into(),
+                    runs: vec![IrRun::text("Acme Ref.")],
+                }),
+                Block::Toc {
+                    title_runs: Vec::new(),
+                    depth: 3,
+                },
+                Block::Flowchart(FlowchartSpec {
+                    nodes: Vec::new(),
+                    edges: Vec::new(),
+                    cell_w_cm: 4.0,
+                    cell_h_cm: 1.6,
+                }),
+            ],
+        };
+        let bytes = build_docx_v2(&doc).expect("build v2 all variants");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("docx zip");
+        let mut xml = String::new();
+        zip.by_name("word/document.xml")
+            .expect("document.xml")
+            .read_to_string(&mut xml)
+            .expect("read xml");
+        assert!(xml.contains("[inline-math]"));
+        assert!(xml.contains("[v2-unsupported: Flowchart]"));
+
+        struct FailingWriter;
+        impl std::io::Write for FailingWriter {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("disk full"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl std::io::Seek for FailingWriter {
+            fn seek(&mut self, _pos: std::io::SeekFrom) -> std::io::Result<u64> {
+                Ok(0)
+            }
+        }
+        let mut failing_doc = Docx::default();
+        let mut fw = FailingWriter;
+        let _ = std::io::Write::flush(&mut fw);
+        assert!(write_docx_v2_to(&mut failing_doc, &mut fw).is_err());
     }
 }

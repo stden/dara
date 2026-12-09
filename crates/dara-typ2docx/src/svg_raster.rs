@@ -17,6 +17,20 @@ use anyhow::{Context, Result, anyhow};
 /// чтобы оба компилятора отдавали одинаково растрированный артефакт.
 const TARGET_WIDTH_PX: u32 = 1600;
 
+fn compute_target_dimensions(svg_w: f32, svg_h: f32) -> Result<(f32, u32, u32)> {
+    if !(svg_w.is_finite() && svg_h.is_finite()) || svg_w <= 0.0 || svg_h <= 0.0 {
+        return Err(anyhow!("usvg: вырожденный размер дерева {svg_w}×{svg_h}"));
+    }
+    let scale = TARGET_WIDTH_PX as f32 / svg_w;
+    let px_h = (svg_h * scale).round().max(1.0) as u32;
+    Ok((scale, TARGET_WIDTH_PX, px_h))
+}
+
+fn allocate_pixmap(px_w: u32, px_h: u32) -> Result<tiny_skia::Pixmap> {
+    tiny_skia::Pixmap::new(px_w, px_h)
+        .ok_or_else(|| anyhow!("tiny-skia: не удалось аллоцировать pixmap {px_w}×{px_h}"))
+}
+
 /// Растеризовать SVG-байты в PNG-байты, сохраняя пропорции.
 ///
 /// Ширина результата фиксируется на `TARGET_WIDTH_PX`; высота
@@ -29,18 +43,9 @@ pub fn svg_to_png(svg_bytes: &[u8]) -> Result<Vec<u8>> {
     let tree = usvg::Tree::from_data(svg_bytes, &opt).context("usvg: не удалось распарсить SVG")?;
 
     let svg_size = tree.size();
-    let svg_w = svg_size.width();
-    let svg_h = svg_size.height();
-    if !(svg_w.is_finite() && svg_h.is_finite()) || svg_w <= 0.0 || svg_h <= 0.0 {
-        return Err(anyhow!("usvg: вырожденный размер дерева {svg_w}×{svg_h}"));
-    }
+    let (scale, px_w, px_h) = compute_target_dimensions(svg_size.width(), svg_size.height())?;
 
-    let scale = TARGET_WIDTH_PX as f32 / svg_w;
-    let px_w = TARGET_WIDTH_PX;
-    let px_h = (svg_h * scale).round().max(1.0) as u32;
-
-    let mut pixmap = tiny_skia::Pixmap::new(px_w, px_h)
-        .ok_or_else(|| anyhow!("tiny-skia: не удалось аллоцировать pixmap {px_w}×{px_h}"))?;
+    let mut pixmap = allocate_pixmap(px_w, px_h)?;
     let transform = tiny_skia::Transform::from_scale(scale, scale);
     resvg::render(&tree, transform, &mut pixmap.as_mut());
 
@@ -87,5 +92,13 @@ mod tests {
     fn rejects_garbage() {
         let result = svg_to_png(b"not an svg at all");
         assert!(result.is_err(), "должна быть ошибка для не-SVG");
+    }
+
+    #[test]
+    fn rejects_degenerate_dimensions_and_invalid_pixmap() {
+        assert!(compute_target_dimensions(0.0, 10.0).is_err());
+        assert!(compute_target_dimensions(10.0, -5.0).is_err());
+        assert!(compute_target_dimensions(f32::NAN, 10.0).is_err());
+        assert!(allocate_pixmap(0, 10).is_err());
     }
 }

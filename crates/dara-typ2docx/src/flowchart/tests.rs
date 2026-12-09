@@ -98,3 +98,139 @@ fn shape_aliases_resolve() {
     );
     assert_eq!(FlowchartShape::parse_alias("foo"), None);
 }
+
+#[test]
+fn metadata_parser_handles_english_keys_errors_edges_and_xml_escaping() {
+    use typst::foundations::{Array, Dict, Label, Value};
+    use typst::utils::PicoStr;
+
+    // Non-dict returns None
+    assert!(flowchart_from_metadata_value(&Value::Int(1)).is_none());
+
+    // Wrong kind returns None
+    let mut wrong_kind = Dict::new();
+    wrong_kind.insert("kind".into(), Value::Str("other".into()));
+    assert!(flowchart_from_metadata_value(&Value::Dict(wrong_kind)).is_none());
+
+    // Non-array nodes returns None
+    let mut bad_nodes = Dict::new();
+    bad_nodes.insert("kind".into(), Value::Str(KIND_FLOWCHART.into()));
+    bad_nodes.insert("nodes".into(), Value::Int(5));
+    assert!(flowchart_from_metadata_value(&Value::Dict(bad_nodes)).is_none());
+
+    // Full English schema with label, float coords, Label id, non-dict entries, invalid edge endpoints, and non-array edges
+    let mut node_a = Dict::new();
+    node_a.insert(
+        "id".into(),
+        Value::Label(Label::new(PicoStr::intern("n1")).expect("label")),
+    );
+    node_a.insert("label".into(), Value::Str("A & <B> \"C\" 'D'".into()));
+    node_a.insert("shape".into(), Value::Str("diamond".into()));
+    node_a.insert("col".into(), Value::Float(2.0));
+    node_a.insert("row".into(), Value::Float(2.0));
+    node_a.insert("w".into(), Value::Int(2));
+    node_a.insert("h".into(), Value::Int(1));
+
+    let mut node_b = Dict::new();
+    node_b.insert("id".into(), Value::Str("n2".into()));
+    node_b.insert("label".into(), Value::Int(123)); // triggers non-str/non-label branch
+    node_b.insert("col".into(), Value::Str("bad".into())); // triggers non-num branch
+    node_b.insert("row".into(), Value::Float(0.0));
+
+    let mut edge_ok = Dict::new();
+    edge_ok.insert("from".into(), Value::Str("n1".into()));
+    edge_ok.insert("to".into(), Value::Str("n2".into()));
+    edge_ok.insert("label".into(), Value::Str("Yes".into()));
+
+    let mut edge_no_from = Dict::new();
+    edge_no_from.insert("to".into(), Value::Str("n2".into()));
+
+    let mut edge_no_to = Dict::new();
+    edge_no_to.insert("from".into(), Value::Str("n1".into()));
+
+    let mut edge_missing_src = Dict::new();
+    edge_missing_src.insert("from".into(), Value::Str("ghost1".into()));
+    edge_missing_src.insert("to".into(), Value::Str("n2".into()));
+
+    let mut edge_missing_dst = Dict::new();
+    edge_missing_dst.insert("from".into(), Value::Str("n1".into()));
+    edge_missing_dst.insert("to".into(), Value::Str("ghost2".into()));
+
+    let mut root = Dict::new();
+    root.insert("kind".into(), Value::Str(KIND_FLOWCHART.into()));
+    root.insert(
+        "nodes".into(),
+        Value::Array(Array::from_iter([
+            Value::Int(0), // non-dict skipped
+            Value::Dict(node_a),
+            Value::Dict(node_b),
+        ])),
+    );
+    root.insert(
+        "edges".into(),
+        Value::Array(Array::from_iter([
+            Value::Int(0), // non-dict skipped
+            Value::Dict(edge_no_from),
+            Value::Dict(edge_no_to),
+            Value::Dict(edge_missing_src),
+            Value::Dict(edge_missing_dst),
+            Value::Dict(edge_ok),
+        ])),
+    );
+    let spec = flowchart_from_metadata_value(&Value::Dict(root)).expect("spec");
+    let (xml, _) = emit_flowchart_paragraph(&spec, 1);
+    assert!(xml.contains("&amp; &lt;B&gt; &quot;C&quot; &apos;D&apos;"));
+    assert!(xml.contains("Yes"));
+
+    // Upward vertical edge (dy < 0) and leftward horizontal edge (dx < 0)
+    let box_right = NodeBox {
+        id: "r".into(),
+        label: String::new(),
+        shape: FlowchartShape::Rect,
+        x: 5_000_000,
+        y: 2_000_000,
+        cx: 1_000_000,
+        cy: 500_000,
+    };
+    let box_top = NodeBox {
+        id: "t".into(),
+        label: String::new(),
+        shape: FlowchartShape::Rect,
+        x: 5_000_000,
+        y: 0,
+        cx: 1_000_000,
+        cy: 500_000,
+    };
+    let box_left = NodeBox {
+        id: "l".into(),
+        label: String::new(),
+        shape: FlowchartShape::Rect,
+        x: 0,
+        y: 2_000_000,
+        cx: 1_000_000,
+        cy: 500_000,
+    };
+    assert_eq!(edge_endpoints(&box_right, &box_top).1, 2_000_000);
+    assert_eq!(edge_endpoints(&box_right, &box_left).0, 5_000_000);
+
+    // Non-array edges returns empty edges
+    assert!(parse_edges(&Value::Int(42)).is_empty());
+
+    // Missing `nodes` returns None (line 68)
+    let mut missing_nodes = Dict::new();
+    missing_nodes.insert("kind".into(), Value::Str(KIND_FLOWCHART.into()));
+    assert!(flowchart_from_metadata_value(&Value::Dict(missing_nodes)).is_none());
+
+    // Fallback coordinate key `"y"` instead of `"строка"` / `"row"` (line 114)
+    let mut node_y = Dict::new();
+    node_y.insert("id".into(), Value::Str("ny".into()));
+    node_y.insert("y".into(), Value::Float(3.5));
+    let mut root_y = Dict::new();
+    root_y.insert("kind".into(), Value::Str(KIND_FLOWCHART.into()));
+    root_y.insert(
+        "nodes".into(),
+        Value::Array(Array::from_iter([Value::Dict(node_y)])),
+    );
+    let spec_y = flowchart_from_metadata_value(&Value::Dict(root_y)).expect("spec_y");
+    assert!((spec_y.nodes[0].row - 3.5).abs() < f64::EPSILON);
+}

@@ -444,4 +444,82 @@ mod tests {
         assert_eq!(st.cite_index["b"], 2);
         assert_eq!(st.labels["a"].full_text, "[1]");
     }
+
+    #[test]
+    fn appendix_headings_and_unlabeled_blocks_cover_all_numbering_paths() {
+        let mut doc = Document {
+            blocks: vec![
+                // Chapter 0 figure, equation, and labeled/unlabeled tables before any chapter
+                fig(None),
+                Block::Table {
+                    header: crate::tables::TableHeader::Absent,
+                    borders: crate::tables::TableBorders::Visible,
+                    columns: vec![crate::tables::ColSpec::Auto],
+                    rows: Vec::new(),
+                    caption: Some(vec![Run::text("До главы")]),
+                    label: None,
+                    number: None,
+                },
+                Block::Equation {
+                    math: crate::math_handler::MathNode::Ident("e".into()),
+                    label: None,
+                    number: None,
+                },
+                // Unlabeled H1 non-appendix & unlabeled H1 appendix
+                h1("Введение", None, false),
+                h1("Приложение Б", None, false),
+                // Labeled H2 appendix, unlabeled H2 appendix, and numbered H2 inside appendix
+                Block::Heading {
+                    level: 2,
+                    runs: vec![Run::text("Приложение В — Данные")],
+                    label: Some("app-v".into()),
+                    numbered: false,
+                },
+                Block::Heading {
+                    level: 2,
+                    runs: vec![Run::text("Приложение Г")],
+                    label: None,
+                    numbered: false,
+                },
+                Block::Heading {
+                    level: 2,
+                    runs: vec![Run::text("Раздел"), Run::LineBreak],
+                    label: Some("app-sec".into()),
+                    numbered: true,
+                },
+                Block::Equation {
+                    math: crate::math_handler::MathNode::Ident("q".into()),
+                    label: Some("eq-app".into()),
+                    number: None,
+                },
+            ],
+        };
+        let st = assign_numbers(&mut doc);
+        assert_eq!(st.labels["app-v"].label, "В");
+        assert_eq!(st.labels["app-sec"].label, "Г.1");
+        assert_eq!(st.labels["eq-app"].label, "Г.1");
+        assert_eq!(parse_appendix_letter("Приложение   "), None);
+        assert_eq!(parse_appendix_letter("Приложение —"), None);
+
+        // Unnumbered level-2 heading not starting with Приложение (line 152) + numbered H2 with label None + PageBreak
+        let mut h2_doc = Document {
+            blocks: vec![
+                Block::Heading {
+                    level: 2,
+                    runs: vec![Run::text("Без номера")],
+                    label: None,
+                    numbered: false,
+                },
+                Block::Heading {
+                    level: 2,
+                    runs: vec![Run::text("С номером без метки")],
+                    label: None,
+                    numbered: true,
+                },
+                Block::PageBreak,
+            ],
+        };
+        let st2 = assign_numbers(&mut h2_doc);
+        assert!(st2.labels.is_empty());
+    }
 }
