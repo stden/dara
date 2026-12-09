@@ -1,0 +1,36 @@
+[package]
+name = "dara-oidc"
+description = "OIDC / OAuth2 login flow for Axum with Google preset, PKCE + state cookies, JWKS verification, signed sessions, and CurrentUser / OptionalUser extractors"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["oidc", "oauth2", "axum", "jwt", "google"]
+categories = ["authentication", "web-programming::http-server"]
+
+[dependencies]
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+getrandom.workspace = true
+http.workspace = true
+jsonwebtoken.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+tower.workspace = true
+wiremock.workspace = true
+
+[lints]
+workspace = true

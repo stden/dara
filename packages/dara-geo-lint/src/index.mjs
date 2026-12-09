@@ -1,0 +1,490 @@
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { extname, join, relative } from 'node:path';
+
+function escapeXml(value) {
+  return String(value)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;');
+}
+
+function isValidHttpUrl(raw) {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Generate a GEO-compliant `llms.txt` Markdown index.
+ */
+export function generateLlmsTxt({ title, summary, sections = [] }) {
+  if (!title || !String(title).trim()) {
+    throw new Error('llms.txt title is required');
+  }
+  if (!summary || !String(summary).trim()) {
+    throw new Error('llms.txt summary is required');
+  }
+  const lines = [`# ${String(title).trim()}`, '', `> ${String(summary).trim()}`];
+  for (const section of sections) {
+    lines.push('', `## ${String(section.heading).trim()}`, '');
+    for (const item of section.links ?? []) {
+      if (!isValidHttpUrl(item.url)) {
+        throw new Error(`Invalid link URL in llms.txt: ${item.url}`);
+      }
+      const suffix = item.note ? `: ${String(item.note).trim()}` : '';
+      lines.push(`- [${String(item.title).trim()}](${item.url})${suffix}`);
+    }
+  }
+  lines.push('');
+  return lines.join('\n');
+}
+
+/**
+ * Validate `llms.txt` structure (`# H1`, `> blockquote summary`, and valid Markdown links).
+ */
+export function validateLlmsTxt(content) {
+  const errors = [];
+  const lines = String(content ?? '').split(/\r?\n/);
+  const nonEmpty = lines.map((l) => l.trim()).filter(Boolean);
+  if (nonEmpty.length === 0 || !nonEmpty[0].startsWith('# ')) {
+    errors.push('llms.txt must start with a top-level "# Title" heading');
+  }
+  if (!nonEmpty.some((l) => l.startsWith('> '))) {
+    errors.push('llms.txt must include a "> Summary" blockquote');
+  }
+  const linkRe = /^-\s+\[([^\]]+)\]\(([^)]+)\)/;
+  let linkCount = 0;
+  lines.forEach((rawLine, idx) => {
+    const trimmed = rawLine.trim();
+    if (trimmed.startsWith('- ')) {
+      const match = linkRe.exec(trimmed);
+      if (!match) {
+        errors.push(`llms.txt:${idx + 1}: malformed Markdown link bullet`);
+      } else if (!isValidHttpUrl(match[2])) {
+        errors.push(`llms.txt:${idx + 1}: link URL must be absolute HTTP/HTTPS (${match[2]})`);
+      } else {
+        linkCount += 1;
+      }
+    }
+  });
+  if (linkCount === 0) {
+    errors.push('llms.txt must list at least one canonical link');
+  }
+  return errors;
+}
+
+/**
+ * Generate a standard `sitemap.xml` document.
+ */
+export function generateSitemapXml(baseUrl, entries = []) {
+  if (!isValidHttpUrl(baseUrl)) {
+    throw new Error(`Invalid baseUrl: ${baseUrl}`);
+  }
+  const root = baseUrl.replace(/\/+$/, '');
+  const lines = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+  ];
+  for (const entry of entries) {
+    const item = typeof entry === 'string' ? { path: entry } : entry;
+    const loc = item.url
+      ? item.url
+      : `${root}${item.path.startsWith('/') ? item.path : `/${item.path}`}`;
+    if (!isValidHttpUrl(loc)) {
+      throw new Error(`Invalid sitemap entry URL: ${loc}`);
+    }
+    lines.push('  <url>');
+    lines.push(`    <loc>${escapeXml(loc)}</loc>`);
+    if (item.lastmod) {
+      lines.push(`    <lastmod>${escapeXml(item.lastmod)}</lastmod>`);
+    }
+    lines.push('  </url>');
+  }
+  lines.push('</urlset>', '');
+  return lines.join('\n');
+}
+
+/**
+ * Validate `sitemap.xml` namespace, `<loc>` URLs, and optional ISO-8601 `<lastmod>`.
+ */
+export function validateSitemapXml(xml) {
+  const errors = [];
+  const text = String(xml ?? '');
+  if (!text.includes('http://www.sitemaps.org/schemas/sitemap/0.9')) {
+    errors.push('sitemap.xml is missing the standard sitemaps.org 0.9 XML namespace');
+  }
+  const locs = [...text.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1].trim());
+  if (locs.length === 0) {
+    errors.push('sitemap.xml contains zero <loc> entries');
+  }
+  for (const loc of locs) {
+    if (!isValidHttpUrl(loc)) {
+      errors.push(`sitemap.xml contains invalid <loc> URL: ${loc}`);
+    }
+  }
+  for (const m of text.matchAll(/<lastmod>([^<]+)<\/lastmod>/g)) {
+    const val = m[1].trim();
+    if (!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2}))?$/.test(val)) {
+      errors.push(`sitemap.xml contains invalid ISO-8601 <lastmod>: ${val}`);
+    }
+  }
+  return errors;
+}
+
+/**
+ * Generate `robots.txt` with `User-agent`, `Allow`/`Disallow`, and `Sitemap`.
+ */
+export function generateRobotsTxt({
+  userAgent = '*',
+  allow = ['/'],
+  disallow = [],
+  sitemapUrl,
+}) {
+  if (!sitemapUrl || !isValidHttpUrl(sitemapUrl)) {
+    throw new Error('robots.txt requires a valid absolute sitemapUrl');
+  }
+  const lines = [`User-agent: ${userAgent}`];
+  for (const rule of allow) {
+    lines.push(`Allow: ${rule}`);
+  }
+  for (const rule of disallow) {
+    lines.push(`Disallow: ${rule}`);
+  }
+  lines.push('', `Sitemap: ${sitemapUrl}`, '');
+  return lines.join('\n');
+}
+
+/**
+ * Validate `robots.txt` directives.
+ */
+export function validateRobotsTxt(content) {
+  const errors = [];
+  const lines = String(content ?? '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#'));
+
+  if (!lines.some((l) => /^User-agent:\s*\S+/i.test(l))) {
+    errors.push('robots.txt is missing a User-agent directive');
+  }
+  const sitemapLine = lines.find((l) => /^Sitemap:\s*/i.test(l));
+  if (!sitemapLine) {
+    errors.push('robots.txt is missing a Sitemap directive');
+  } else {
+    const url = sitemapLine.replace(/^Sitemap:\s*/i, '').trim();
+    if (!isValidHttpUrl(url)) {
+      errors.push(`robots.txt Sitemap URL is invalid: ${url}`);
+    }
+  }
+  return errors;
+}
+
+/**
+ * Generate a `.well-known/mcp.json` server discovery manifest.
+ */
+export function generateWellKnownMcp({
+  name,
+  endpoint,
+  transport = 'streamable-http',
+  oauthProtectedResource,
+  mcpVersion = '2025-06-18',
+}) {
+  if (!name || !String(name).trim()) {
+    throw new Error('MCP manifest name is required');
+  }
+  if (!isValidHttpUrl(endpoint)) {
+    throw new Error(`Invalid MCP endpoint URL: ${endpoint}`);
+  }
+  const doc = {
+    mcpVersion,
+    name: String(name).trim(),
+    transport,
+    endpoint,
+  };
+  if (oauthProtectedResource) {
+    if (!isValidHttpUrl(oauthProtectedResource)) {
+      throw new Error(`Invalid oauthProtectedResource URL: ${oauthProtectedResource}`);
+    }
+    doc.authentication = {
+      type: 'oauth2',
+      resourceMetadata: oauthProtectedResource,
+    };
+  }
+  return `${JSON.stringify(doc, null, 2)}\n`;
+}
+
+/**
+ * Validate `.well-known/mcp.json` payload.
+ */
+export function validateWellKnownMcp(rawJson) {
+  const errors = [];
+  let parsed;
+  try {
+    parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+  } catch (err) {
+    return [`.well-known/mcp.json is not valid JSON: ${err.message}`];
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    return ['.well-known/mcp.json root must be a JSON object'];
+  }
+  if (!parsed.name || typeof parsed.name !== 'string') {
+    errors.push('.well-known/mcp.json missing string "name"');
+  }
+  if (!parsed.endpoint || !isValidHttpUrl(parsed.endpoint)) {
+    errors.push('.well-known/mcp.json missing valid HTTP/HTTPS "endpoint"');
+  }
+  if (!parsed.mcpVersion || typeof parsed.mcpVersion !== 'string') {
+    errors.push('.well-known/mcp.json missing string "mcpVersion"');
+  }
+  if (
+    parsed.authentication?.resourceMetadata &&
+    !isValidHttpUrl(parsed.authentication.resourceMetadata)
+  ) {
+    errors.push('.well-known/mcp.json authentication.resourceMetadata must be a valid URL');
+  }
+  return errors;
+}
+
+function lineNumberAt(source, index) {
+  let line = 1;
+  for (let i = 0; i < index && i < source.length; i += 1) {
+    if (source.charCodeAt(i) === 10) line += 1;
+  }
+  return line;
+}
+
+function parseAttributes(rawAttrs) {
+  const attrs = [];
+  const attrRe = /([A-Za-z_:][A-Za-z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  for (const match of rawAttrs.matchAll(attrRe)) {
+    const name = match[1].toLowerCase();
+    const value = match[2] ?? match[3] ?? match[4] ?? '';
+    attrs.push({ name, value });
+  }
+  return attrs;
+}
+
+/**
+ * Statically lint HTML for strict CSP compliance:
+ * - Forbids inline `<script>` elements lacking `src` (except valid `application/ld+json` when `allowJsonLd` is true)
+ * - Forbids inline `on*` DOM event handler attributes (`onclick`, `onload`, `onerror`, ...)
+ * - Forbids `javascript:`, `vbscript:`, and `data:text/html` URIs
+ */
+export function lintHtmlCsp(html, { allowJsonLd = true } = {}) {
+  const violations = [];
+  const source = String(html ?? '').replace(/<!--[\s\S]*?-->/g, (comment) =>
+    comment.replace(/[^\n]/g, ' ')
+  );
+
+  const scriptBlockRe = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
+  for (const match of source.matchAll(scriptBlockRe)) {
+    const line = lineNumberAt(source, match.index);
+    const attrs = parseAttributes(match[1]);
+    const attrMap = new Map(attrs.map((a) => [a.name, a.value]));
+    const src = (attrMap.get('src') ?? '').trim();
+    const type = (attrMap.get('type') ?? '').trim().toLowerCase();
+    const body = match[2];
+
+    if (!src) {
+      if (allowJsonLd && type === 'application/ld+json') {
+        try {
+          JSON.parse(body);
+        } catch {
+          violations.push({
+            line,
+            rule: 'invalid-json-ld',
+            message: 'Inline <script type="application/ld+json"> contains malformed JSON',
+          });
+        }
+      } else {
+        violations.push({
+          line,
+          rule: 'no-inline-script',
+          message: 'Inline <script> without external src violates strict script-src CSP',
+        });
+      }
+    } else if (body.trim().length > 0) {
+      violations.push({
+        line,
+        rule: 'no-hybrid-script',
+        message: '<script src="..."> must not also contain inline script body',
+      });
+    }
+  }
+
+  const tagRe = /<([A-Za-z][A-Za-z0-9:-]*)\b([^<>]*?)>/g;
+  const urlAttrs = new Set(['href', 'src', 'action', 'formaction', 'xlink:href', 'poster']);
+
+  for (const match of source.matchAll(tagRe)) {
+    const line = lineNumberAt(source, match.index);
+    const attrs = parseAttributes(match[2]);
+    for (const { name, value } of attrs) {
+      if (name.startsWith('on') && name.length > 2) {
+        violations.push({
+          line,
+          rule: 'no-inline-event-handler',
+          message: `Inline event handler attribute "${name}" violates strict CSP`,
+        });
+      }
+      if (name === 'srcdoc') {
+        violations.push({
+          line,
+          rule: 'no-iframe-srcdoc',
+          message: 'Attribute "srcdoc" embeds inline HTML and violates strict CSP',
+        });
+      }
+      if (urlAttrs.has(name)) {
+        const normalized = value.replace(/[\s\u0000-\u001f]+/g, '').toLowerCase();
+        if (
+          normalized.startsWith('javascript:') ||
+          normalized.startsWith('vbscript:') ||
+          normalized.startsWith('data:text/html')
+        ) {
+          violations.push({
+            line,
+            rule: 'no-dangerous-uri',
+            message: `Dangerous URI scheme in ${name}="${value}"`,
+          });
+        }
+      }
+    }
+  }
+
+  return violations;
+}
+
+function walkFiles(dir) {
+  const results = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name === '.git') continue;
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...walkFiles(full));
+    } else if (entry.isFile()) {
+      results.push(full);
+    }
+  }
+  return results.sort();
+}
+
+export const DEFAULT_PERF_BUDGET = Object.freeze({
+  maxTotalBytes: 2 * 1024 * 1024,
+  maxByExtension: Object.freeze({
+    '.html': 128 * 1024,
+    '.css': 100 * 1024,
+    '.js': 250 * 1024,
+    '.mjs': 250 * 1024,
+    '.svg': 150 * 1024,
+    '.webp': 350 * 1024,
+    '.png': 350 * 1024,
+    '.jpg': 350 * 1024,
+  }),
+});
+
+/**
+ * Audit static asset sizes in `rootDir` against byte budgets.
+ */
+export function checkPerfBudget(rootDir, budget = {}) {
+  const maxTotalBytes = budget.maxTotalBytes ?? DEFAULT_PERF_BUDGET.maxTotalBytes;
+  const maxByExtension = {
+    ...DEFAULT_PERF_BUDGET.maxByExtension,
+    ...(budget.maxByExtension ?? {}),
+  };
+
+  const files = walkFiles(rootDir);
+  let totalBytes = 0;
+  const violations = [];
+
+  for (const filePath of files) {
+    const size = statSync(filePath).size;
+    totalBytes += size;
+    const rel = relative(rootDir, filePath);
+    const ext = extname(filePath).toLowerCase();
+    const limit = maxByExtension[ext];
+    if (typeof limit === 'number' && size > limit) {
+      violations.push({
+        file: rel,
+        size,
+        limit,
+        message: `${rel} (${size} B) exceeds ${ext} budget of ${limit} B`,
+      });
+    }
+  }
+
+  if (totalBytes > maxTotalBytes) {
+    violations.push({
+      file: '.',
+      size: totalBytes,
+      limit: maxTotalBytes,
+      message: `Total bundle size (${totalBytes} B) exceeds budget of ${maxTotalBytes} B`,
+    });
+  }
+
+  return {
+    ok: violations.length === 0,
+    totalFiles: files.length,
+    totalBytes,
+    violations,
+  };
+}
+
+/**
+ * Audit a built static directory for GEO/SEO files, optional `.well-known/mcp.json`,
+ * strict CSP HTML compliance across all `.html` files, and asset performance budgets.
+ */
+export function auditStaticSite(rootDir, { budget = {}, requireMcpManifest = false } = {}) {
+  const errors = [];
+
+  const llmsPath = join(rootDir, 'llms.txt');
+  if (!existsSync(llmsPath)) {
+    errors.push('missing llms.txt');
+  } else {
+    errors.push(...validateLlmsTxt(readFileSync(llmsPath, 'utf8')));
+  }
+
+  const sitemapPath = join(rootDir, 'sitemap.xml');
+  if (!existsSync(sitemapPath)) {
+    errors.push('missing sitemap.xml');
+  } else {
+    errors.push(...validateSitemapXml(readFileSync(sitemapPath, 'utf8')));
+  }
+
+  const robotsPath = join(rootDir, 'robots.txt');
+  if (!existsSync(robotsPath)) {
+    errors.push('missing robots.txt');
+  } else {
+    errors.push(...validateRobotsTxt(readFileSync(robotsPath, 'utf8')));
+  }
+
+  const mcpPath = join(rootDir, '.well-known', 'mcp.json');
+  if (existsSync(mcpPath)) {
+    errors.push(...validateWellKnownMcp(readFileSync(mcpPath, 'utf8')));
+  } else if (requireMcpManifest) {
+    errors.push('missing .well-known/mcp.json');
+  }
+
+  for (const filePath of walkFiles(rootDir)) {
+    if (extname(filePath).toLowerCase() === '.html') {
+      const rel = relative(rootDir, filePath);
+      for (const v of lintHtmlCsp(readFileSync(filePath, 'utf8'))) {
+        errors.push(`${rel}:${v.line} [${v.rule}] ${v.message}`);
+      }
+    }
+  }
+
+  const perf = checkPerfBudget(rootDir, budget);
+  for (const v of perf.violations) {
+    errors.push(`[perf-budget] ${v.message}`);
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    totalBytes: perf.totalBytes,
+  };
+}

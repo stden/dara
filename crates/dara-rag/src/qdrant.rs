@@ -1,0 +1,332 @@
+//! Lightweight Qdrant REST client supporting idempotent delta indexing and semantic search.
+
+use std::{
+    collections::{BTreeMap, HashSet},
+    time::Duration,
+};
+
+use reqwest::header::{HeaderMap, HeaderValue};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::{
+    chunker::{chunk_markdown, ChunkConfig, DocumentChunk},
+    embedder::{Embedder, RagError},
+};
+
+/// Vector similarity metric configured on a Qdrant collection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DistanceMetric {
+    #[default]
+    Cosine,
+    Dot,
+    Euclid,
+}
+
+/// Single Qdrant vector point ready for upsert.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QdrantPoint {
+    pub id: Uuid,
+    pub vector: Vec<f32>,
+    pub payload: Value,
+}
+
+/// Summary of an idempotent [`QdrantClient::index_document`] run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct IndexStats {
+    pub total_chunks: usize,
+    pub unchanged_chunks: usize,
+    pub upserted_chunks: usize,
+    pub deleted_stale_points: usize,
+}
+
+/// Ranked semantic search match returned by [`QdrantClient::search`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScoredChunk {
+    pub id: Uuid,
+    pub score: f32,
+    pub doc_path: String,
+    pub chunk_index: usize,
+    pub headings: Vec<String>,
+    pub text: String,
+    pub metadata: BTreeMap<String, String>,
+}
+
+/// Async Qdrant HTTP REST client (`http://127.0.0.1:6333` compatible).
+#[derive(Clone)]
+pub struct QdrantClient {
+    http: reqwest::Client,
+    base_url: String,
+}
+
+impl QdrantClient {
+    /// Construct a [`QdrantClient`] with an optional `api-key` header.
+    pub fn try_new(base_url: impl Into<String>, api_key: Option<&str>) -> Result<Self, RagError> {
+        let mut headers = HeaderMap::new();
+        if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+            let val =
+                HeaderValue::from_str(key).map_err(|e| RagError::InvalidConfig(e.to_string()))?;
+            headers.insert("api-key", val);
+        }
+        let http = reqwest::Client::builder()
+            .default_headers(headers)
+            .timeout(Duration::from_secs(60))
+            .build()?;
+        Ok(Self {
+            http,
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+        })
+    }
+
+    /// Ensure `collection` exists with `vector_size` and `distance`.
+    pub async fn ensure_collection(
+        &self,
+        collection: &str,
+        vector_size: u64,
+        distance: DistanceMetric,
+    ) -> Result<bool, RagError> {
+        let get_url = format!("{}/collections/{collection}", self.base_url);
+        let check = self.http.get(&get_url).send().await?;
+        if check.status().is_success() {
+            return Ok(false);
+        }
+        if check.status().as_u16() != 404 {
+            let status = check.status().as_u16();
+            let message = check.text().await.unwrap_or_default();
+            return Err(RagError::Qdrant { status, message });
+        }
+
+        let put_resp = self
+            .http
+            .put(&get_url)
+            .json(&json!({
+                "vectors": {
+                    "size": vector_size,
+                    "distance": distance,
+                }
+            }))
+            .send()
+            .await?;
+        check_qdrant_status(put_resp).await?;
+        Ok(true)
+    }
+
+    /// Fetch existing deterministic point IDs stored for `doc_path`.
+    pub async fn existing_point_ids_for_doc(
+        &self,
+        collection: &str,
+        doc_path: &str,
+    ) -> Result<HashSet<Uuid>, RagError> {
+        let url = format!("{}/collections/{collection}/points/scroll", self.base_url);
+        let resp = self
+            .http
+            .post(&url)
+            .json(&json!({
+                "limit": 1000,
+                "with_payload": false,
+                "with_vector": false,
+                "filter": {
+                    "must": [{
+                        "key": "doc_path",
+                        "match": { "value": doc_path }
+                    }]
+                }
+            }))
+            .send()
+            .await?;
+        let resp = check_qdrant_status(resp).await?;
+        let parsed: ScrollEnvelope = resp.json().await?;
+        Ok(parsed.result.points.into_iter().map(|p| p.id).collect())
+    }
+
+    /// Upsert points into `collection` (`wait=true`).
+    pub async fn upsert_points(
+        &self,
+        collection: &str,
+        points: &[QdrantPoint],
+    ) -> Result<(), RagError> {
+        if points.is_empty() {
+            return Ok(());
+        }
+        let url = format!(
+            "{}/collections/{collection}/points?wait=true",
+            self.base_url
+        );
+        let resp = self
+            .http
+            .put(&url)
+            .json(&json!({ "points": points }))
+            .send()
+            .await?;
+        check_qdrant_status(resp).await?;
+        Ok(())
+    }
+
+    /// Delete points by ID from `collection` (`wait=true`).
+    pub async fn delete_points(&self, collection: &str, ids: &[Uuid]) -> Result<(), RagError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let url = format!(
+            "{}/collections/{collection}/points/delete?wait=true",
+            self.base_url
+        );
+        let resp = self
+            .http
+            .post(&url)
+            .json(&json!({ "points": ids }))
+            .send()
+            .await?;
+        check_qdrant_status(resp).await?;
+        Ok(())
+    }
+
+    /// Idempotently chunk, embed, and sync `document` into `collection`.
+    ///
+    /// Unchanged chunks (whose deterministic UUID v5 already exists in Qdrant) skip
+    /// both embedding and upsert; stale points from older revisions of `doc_path` are deleted.
+    pub async fn index_document(
+        &self,
+        collection: &str,
+        doc_path: &str,
+        document: &str,
+        metadata: &BTreeMap<String, String>,
+        chunk_config: &ChunkConfig,
+        embedder: &dyn Embedder,
+    ) -> Result<IndexStats, RagError> {
+        let chunks = chunk_markdown(doc_path, document, chunk_config);
+        let existing_ids = self
+            .existing_point_ids_for_doc(collection, doc_path)
+            .await?;
+        let desired_ids: HashSet<Uuid> = chunks.iter().map(|c| c.point_id).collect();
+
+        let to_upsert: Vec<&DocumentChunk> = chunks
+            .iter()
+            .filter(|c| !existing_ids.contains(&c.point_id))
+            .collect();
+        let stale_ids: Vec<Uuid> = existing_ids.difference(&desired_ids).copied().collect();
+
+        if !to_upsert.is_empty() {
+            let texts: Vec<String> = to_upsert.iter().map(|c| c.text.clone()).collect();
+            let vectors = embedder.embed_batch(&texts).await?;
+            let points: Vec<QdrantPoint> = to_upsert
+                .iter()
+                .zip(vectors)
+                .map(|(chunk, vector)| QdrantPoint {
+                    id: chunk.point_id,
+                    vector,
+                    payload: json!({
+                        "doc_path": chunk.doc_path,
+                        "chunk_index": chunk.chunk_index,
+                        "headings": chunk.headings,
+                        "text": chunk.text,
+                        "content_hash": chunk.content_hash,
+                        "metadata": metadata,
+                    }),
+                })
+                .collect();
+            self.upsert_points(collection, &points).await?;
+        }
+
+        if !stale_ids.is_empty() {
+            self.delete_points(collection, &stale_ids).await?;
+        }
+
+        Ok(IndexStats {
+            total_chunks: chunks.len(),
+            unchanged_chunks: chunks.len().saturating_sub(to_upsert.len()),
+            upserted_chunks: to_upsert.len(),
+            deleted_stale_points: stale_ids.len(),
+        })
+    }
+
+    /// Perform semantic similarity search in `collection` for `query`.
+    pub async fn search(
+        &self,
+        collection: &str,
+        query: &str,
+        embedder: &dyn Embedder,
+        top_k: usize,
+        score_threshold: Option<f32>,
+    ) -> Result<Vec<ScoredChunk>, RagError> {
+        let vector = embedder.embed_one(query).await?;
+        let url = format!("{}/collections/{collection}/points/search", self.base_url);
+        let mut body = json!({
+            "vector": vector,
+            "limit": top_k.max(1),
+            "with_payload": true,
+        });
+        if let (Some(threshold), Some(obj)) = (score_threshold, body.as_object_mut()) {
+            obj.insert("score_threshold".to_string(), json!(threshold));
+        }
+
+        let resp = self.http.post(&url).json(&body).send().await?;
+        let resp = check_qdrant_status(resp).await?;
+        let parsed: SearchEnvelope = resp.json().await?;
+        Ok(parsed
+            .result
+            .into_iter()
+            .map(|hit| ScoredChunk {
+                id: hit.id,
+                score: hit.score,
+                doc_path: hit.payload.doc_path,
+                chunk_index: hit.payload.chunk_index,
+                headings: hit.payload.headings,
+                text: hit.payload.text,
+                metadata: hit.payload.metadata,
+            })
+            .collect())
+    }
+}
+
+async fn check_qdrant_status(resp: reqwest::Response) -> Result<reqwest::Response, RagError> {
+    if resp.status().is_success() {
+        Ok(resp)
+    } else {
+        let status = resp.status().as_u16();
+        let message = resp.text().await.unwrap_or_default();
+        Err(RagError::Qdrant { status, message })
+    }
+}
+
+#[derive(Deserialize)]
+struct ScrollEnvelope {
+    result: ScrollResult,
+}
+
+#[derive(Deserialize)]
+struct ScrollResult {
+    points: Vec<IdOnly>,
+}
+
+#[derive(Deserialize)]
+struct IdOnly {
+    id: Uuid,
+}
+
+#[derive(Deserialize)]
+struct SearchEnvelope {
+    result: Vec<SearchHit>,
+}
+
+#[derive(Deserialize)]
+struct SearchHit {
+    id: Uuid,
+    score: f32,
+    payload: StoredPayload,
+}
+
+#[derive(Deserialize)]
+struct StoredPayload {
+    #[serde(default)]
+    doc_path: String,
+    #[serde(default)]
+    chunk_index: usize,
+    #[serde(default)]
+    headings: Vec<String>,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    metadata: BTreeMap<String, String>,
+}

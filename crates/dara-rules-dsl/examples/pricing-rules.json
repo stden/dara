@@ -1,0 +1,158 @@
+{
+  "dsl_version": 1,
+  "id": "acme_pricing",
+  "tables": {
+    "volume_discount_bps": [
+      { "min_input": 1, "value": 0 },
+      { "min_input": 10, "value": 1000 },
+      { "min_input": 25, "value": 1500 },
+      { "min_input": 100, "value": 2500 }
+    ]
+  },
+  "rules": [
+    {
+      "id": "effective_discount_bps",
+      "description": "Combines seat-tier discount with optional 500 bps annual billing bonus, capped at 3000 bps.",
+      "inputs": {
+        "seats": { "type": "integer", "min": 1, "max": 100000 },
+        "annual_plan": { "type": "boolean" }
+      },
+      "expression": {
+        "op": "clamp",
+        "args": [
+          {
+            "op": "add",
+            "args": [
+              {
+                "op": "lookup_tier",
+                "table": "volume_discount_bps",
+                "args": [{ "var": "seats" }]
+              },
+              {
+                "op": "if",
+                "args": [{ "var": "annual_plan" }, 500, 0]
+              }
+            ]
+          },
+          0,
+          3000
+        ]
+      },
+      "examples": [
+        {
+          "inputs": { "seats": 5, "annual_plan": false },
+          "expected": 0
+        },
+        {
+          "inputs": { "seats": 25, "annual_plan": true },
+          "expected": 2000
+        },
+        {
+          "inputs": { "seats": 150, "annual_plan": true },
+          "expected": 3000
+        }
+      ]
+    },
+    {
+      "id": "net_subscription_cents",
+      "description": "Computes monthly net subscription charge in cents after volume and annual discounts.",
+      "inputs": {
+        "seats": { "type": "integer", "min": 1, "max": 100000 },
+        "unit_cents": { "type": "integer", "min": 0, "max": 10000000 },
+        "annual_plan": { "type": "boolean" }
+      },
+      "expression": {
+        "op": "floor_divide",
+        "args": [
+          {
+            "op": "multiply",
+            "args": [
+              { "var": "seats" },
+              { "var": "unit_cents" },
+              {
+                "op": "subtract",
+                "args": [
+                  10000,
+                  {
+                    "op": "clamp",
+                    "args": [
+                      {
+                        "op": "add",
+                        "args": [
+                          {
+                            "op": "lookup_tier",
+                            "table": "volume_discount_bps",
+                            "args": [{ "var": "seats" }]
+                          },
+                          {
+                            "op": "if",
+                            "args": [{ "var": "annual_plan" }, 500, 0]
+                          }
+                        ]
+                      },
+                      0,
+                      3000
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          10000
+        ]
+      },
+      "examples": [
+        {
+          "inputs": { "seats": 5, "unit_cents": 2000, "annual_plan": false },
+          "expected": 10000
+        },
+        {
+          "inputs": { "seats": 25, "unit_cents": 2000, "annual_plan": true },
+          "expected": 40000
+        }
+      ]
+    },
+    {
+      "id": "enterprise_sla_eligible",
+      "description": "True when annual commitment is active and seat count is at least 50.",
+      "inputs": {
+        "seats": { "type": "integer", "min": 1, "max": 100000 },
+        "annual_plan": { "type": "boolean" }
+      },
+      "expression": {
+        "op": "and",
+        "args": [
+          { "var": "annual_plan" },
+          { "op": "gte", "args": [{ "var": "seats" }, 50] }
+        ]
+      },
+      "examples": [
+        {
+          "inputs": { "seats": 49, "annual_plan": true },
+          "expected": false
+        },
+        {
+          "inputs": { "seats": 50, "annual_plan": true },
+          "expected": true
+        }
+      ]
+    },
+    {
+      "id": "addon_total_cents",
+      "description": "Sums optional add-on line items in cents.",
+      "inputs": {
+        "addons": { "type": "integers", "min": 0, "max_items": 50 }
+      },
+      "expression": {
+        "op": "sum",
+        "args": [{ "var": "addons" }]
+      },
+      "examples": [
+        {
+          "inputs": { "addons": [500, 1500, 2500] },
+          "expected": 4500
+        }
+      ]
+    }
+  ]
+}

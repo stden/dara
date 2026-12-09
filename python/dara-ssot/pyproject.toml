@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dara-ssot"
+version = "0.1.0"
+description = "Decimal-only Single Source of Truth registry emitting JSON, Typst definitions, pure SVG charts, and drift/currency-leak checks"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+authors = [{ name = "Denis Stepulenok", email = "super.denis@gmail.com" }]
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+dara-ssot = "dara_ssot.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.9",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dara_ssot"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

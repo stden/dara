@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (fmt, clippy, test, doc, deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Run tests
+        run: cargo test --workspace --all-features
+      - name: Build Rustdoc
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --all-features --no-deps
+      - name: Check licenses and sources
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          arguments: licenses bans sources
+
+  python:
+    name: Python SSOT (ruff, pytest, drift check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Run Ruff
+        run: uv run --directory python/dara-ssot ruff check .
+      - name: Run Pytest
+        run: uv run --directory python/dara-ssot pytest -v
+      - name: Verify Typst SSOT artifacts and currency-leak scan
+        run: |
+          uv run --directory python/dara-ssot dara-ssot \
+            --registry examples/acme_registry.py \
+            --out-dir ../../typst/dara-dsl/examples/generated \
+            --scan ../../typst/dara-dsl \
+            --check
+
+  node:
+    name: Node GEO & CSP Linter (node --test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run Node tests
+        run: node --test packages/dara-geo-lint/test/*.test.mjs
+
+  gitleaks:
+    name: Secret Scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

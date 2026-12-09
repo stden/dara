@@ -1,0 +1,25 @@
+{
+  "name": "dara-geo-lint",
+  "version": "0.1.0",
+  "description": "Zero-dependency Node 22+ ESM generator and linter for llms.txt (GEO), sitemap.xml, robots.txt, .well-known/mcp.json, strict CSP HTML, and static asset performance budgets",
+  "author": "Denis Stepulenok <super.denis@gmail.com>",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/stden/dara.git",
+    "directory": "packages/dara-geo-lint"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "bin": {
+    "dara-geo-lint": "./bin/dara-geo-lint.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}
