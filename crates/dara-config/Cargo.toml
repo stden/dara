@@ -1,0 +1,20 @@
+[package]
+name = "dara-config"
+description = "Typed environment variable loading and validated HTTP bind configuration"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["config", "env", "http", "service"]
+categories = ["config", "web-programming"]
+
+[dependencies]
+dotenvy.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,33 @@
+[package]
+name = "dara-rag"
+description = "Structural Markdown chunker, OpenAI/Ollama HTTP embedders, deterministic UUID v5 point IDs, and idempotent Qdrant indexing & search"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["rag", "qdrant", "embeddings", "markdown", "ollama"]
+categories = ["science", "text-processing", "api-bindings"]
+
+[dependencies]
+hex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+tokio.workspace = true
+wiremock.workspace = true
+
+[[bench]]
+name = "rag_bench"
+harness = false
+
+[lints]
+workspace = true

@@ -1,0 +1,29 @@
+[package]
+name = "dara-bdd"
+description = "Cross-crate Cucumber BDD specification suite for dara workspace crates"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[test]]
+name = "bdd"
+harness = false
+
+[dev-dependencies]
+axum.workspace = true
+cucumber.workspace = true
+dara-mcp-oauth = { path = "../dara-mcp-oauth", version = "0.1.0" }
+dara-rag = { path = "../dara-rag", version = "0.1.0" }
+dara-rules-dsl = { path = "../dara-rules-dsl", version = "0.1.0" }
+dara-service = { path = "../dara-service", version = "0.1.0" }
+http-body-util.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tower.workspace = true
+
+[lints]
+workspace = true

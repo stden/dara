@@ -1,0 +1,255 @@
+//! IR → .docx через крейт `docx-rust` (типизированный OOXML-эмиттер).
+//!
+//! Параллельная альтернатива ручному `document_builder.rs`. Вводится
+//! постепенно: при каждом вызове `build_docx_v2` собирается тот же
+//! `IR Document`, но XML генерируется не строковой конкатенацией,
+//! а через типы крейта (`Paragraph`, `Run`, `Table`, `Hyperlink`, …).
+//!
+//! Зачем v2:
+//! 1. порядок дочерних элементов в `<w:pPr>` гарантируется крейтом
+//!    (тот баг с `<w:ind>`/`<w:jc>` в футере, что нашёл .NET-линтер,
+//!    в этой ветке невозможен по построению);
+//! 2. ~50 % массовой логики (параграфы, runs, таблицы, ссылки, bookmarks)
+//!    переходит в декларативный стиль и сжимается с ~3500 LoC ручного
+//!    XML до ~1500 LoC билдера;
+//! 3. OMML-математика остаётся ручным XML (`docx-rust` её не моделирует),
+//!    но мы кладём её через `RunContent::Text` с `xml:space="preserve"`
+//!    как «сырой оператор» — см. TODO ниже.
+//!
+//! Текущий объём v2 — минимальный: Heading, Paragraph, List. Остальные
+//! блоки делегируем старому билдеру до полного покрытия (см.
+//! `lib::compile_with_engine`).
+
+use anyhow::Result;
+use docx_rust::Docx;
+use docx_rust::document::{BreakType, Paragraph, Run, TextSpace};
+use docx_rust::formatting::{
+    CharacterProperty, JustificationVal, ParagraphProperty, UnderlineStyle,
+};
+
+use crate::ir::{Block, Document as IrDocument, Run as IrRun};
+
+/// Сборка .docx через `docx-rust`. Для блоков, ещё не поддержанных
+/// типизированным путём, формируется заглушка-параграф `[unsupported: …]` —
+/// она нужна на этапе постепенной миграции, чтобы при сравнении v1↔v2
+/// расхождения легко локализовались по тексту.
+pub fn build_docx_v2(doc: &IrDocument) -> Result<Vec<u8>> {
+    let mut out = Docx::default();
+
+    for block in &doc.blocks {
+        match block {
+            Block::Heading { level, runs, .. } => {
+                out.document.push(heading_paragraph(*level, runs));
+            }
+            Block::Paragraph { runs, .. } => {
+                out.document.push(body_paragraph(runs));
+            }
+            Block::List { kind, items } => {
+                for item in items {
+                    out.document.push(list_item_paragraph(*kind, &item.runs));
+                }
+            }
+            // Пока ещё не портированы — отдаём явный маркер, чтобы он
+            // был сразу заметен при ручной проверке VKR.docx.
+            Block::Equation { .. } => {
+                out.document.push(unsupported_marker("Equation"));
+            }
+            Block::Table { .. } => {
+                out.document.push(unsupported_marker("Table"));
+            }
+            Block::Figure { .. } => {
+                out.document.push(unsupported_marker("Figure"));
+            }
+            Block::Image { .. } => {
+                out.document.push(unsupported_marker("Image"));
+            }
+            Block::PageBreak => {
+                out.document
+                    .push(Paragraph::default().push(Run::default().push_break(BreakType::Page)));
+            }
+            Block::HorizontalRule => {
+                out.document.push(unsupported_marker("HorizontalRule"));
+            }
+            Block::BibItem(entry) => {
+                out.document.push(body_paragraph(&entry.runs));
+            }
+            Block::Toc { .. } => {
+                out.document.push(unsupported_marker("Toc"));
+            }
+            Block::Flowchart(_) => {
+                // v2-эмиттер пока не умеет рисовать DrawingML-фигуры;
+                // основной билдер (`document_builder.rs`) обрабатывает
+                // Flowchart нативно. Маркер сохраняет позицию блока, чтобы
+                // расхождение между v1 и v2 было видно построчно.
+                out.document.push(unsupported_marker("Flowchart"));
+            }
+        }
+    }
+
+    let mut buf = std::io::Cursor::new(Vec::<u8>::new());
+    out.write(&mut buf)
+        .map_err(|e| anyhow::anyhow!("docx-rust: write failed: {e}"))?;
+    Ok(buf.into_inner())
+}
+
+// ─── параграфы ────────────────────────────────────────────────────────
+
+/// Заголовок c `pStyle="Heading{level}"` — Word подхватит из styles.xml,
+/// который сейчас отдаётся через `Styles::default`. На этапе portinga
+/// отдельный модуль стилей будет добавлен; пока полагаемся на дефолт.
+fn heading_paragraph<'a>(level: u8, runs: &'a [IrRun]) -> Paragraph<'a> {
+    let style_id = format!("Heading{}", level.clamp(1, 6));
+    Paragraph::default()
+        .property(
+            ParagraphProperty::default()
+                .style_id(style_id)
+                .justification(JustificationVal::Center),
+        )
+        .extend_runs(runs)
+}
+
+fn body_paragraph<'a>(runs: &'a [IrRun]) -> Paragraph<'a> {
+    Paragraph::default()
+        .property(ParagraphProperty::default().justification(JustificationVal::Both))
+        .extend_runs(runs)
+}
+
+fn list_item_paragraph<'a>(kind: crate::ir::ListKind, runs: &'a [IrRun]) -> Paragraph<'a> {
+    // Для списка применяем стиль (`ListBullet` / `ListNumber`).
+    // Полноценная нумерация (`numPr`) появится отдельным шагом, когда
+    // будет перенесён модуль `numbering.xml`.
+    let style = kind.docx_style();
+    Paragraph::default()
+        .property(
+            ParagraphProperty::default()
+                .style_id(style)
+                .justification(JustificationVal::Both),
+        )
+        .extend_runs(runs)
+}
+
+fn unsupported_marker<'a>(kind: &'a str) -> Paragraph<'a> {
+    Paragraph::default().push(
+        Run::default()
+            .property(CharacterProperty::default().italics(true))
+            .push_text((format!("[v2-unsupported: {kind}]"), TextSpace::Preserve)),
+    )
+}
+
+// ─── ir::Run → docx-rust::Run ─────────────────────────────────────────
+
+trait ParagraphExt<'a> {
+    fn extend_runs(self, runs: &'a [IrRun]) -> Self;
+}
+
+impl<'a> ParagraphExt<'a> for Paragraph<'a> {
+    fn extend_runs(mut self, runs: &'a [IrRun]) -> Self {
+        for r in runs {
+            match r {
+                IrRun::Text { text, style, size } => {
+                    let mut props = CharacterProperty::default();
+                    if style.is_bold() {
+                        props = props.bold(true);
+                    }
+                    if style.is_italic() {
+                        props = props.italics(true);
+                    }
+                    if style.is_underline() {
+                        props = props.underline(UnderlineStyle::Single);
+                    }
+                    // Явный кегль (#text(size:)) в половинках пункта → <w:sz>.
+                    if let Some(half_points) = size {
+                        props = props.size(*half_points as isize);
+                    }
+                    self = self.push(
+                        Run::default()
+                            .property(props)
+                            .push_text((text.as_str(), TextSpace::Preserve)),
+                    );
+                }
+                IrRun::LineBreak => {
+                    self = self.push(Run::default().push_break(None::<BreakType>));
+                }
+                IrRun::InlineMath(_) => {
+                    // OMML-формула пока не моделируется в docx-rust:
+                    // на этом этапе вставляем плейсхолдер. Когда
+                    // OMML-эмиттер из `math_handler` будет интегрирован,
+                    // здесь появится `RunContent::Math(…)` через ручной XML.
+                    self = self.push(
+                        Run::default()
+                            .property(CharacterProperty::default().italics(true))
+                            .push_text(("[inline-math]", TextSpace::Preserve)),
+                    );
+                }
+                IrRun::Code(text) => {
+                    self = self.push(
+                        Run::default()
+                            .property(CharacterProperty::default())
+                            .push_text((text.as_str(), TextSpace::Preserve)),
+                    );
+                }
+                IrRun::Hyperlink { body, .. } => {
+                    self = self.extend_runs(body);
+                }
+                IrRun::Ref { target } => {
+                    self =
+                        self.push(Run::default().push_text((target.as_str(), TextSpace::Preserve)));
+                }
+                IrRun::Cite { key } => {
+                    self = self
+                        .push(Run::default().push_text((format!("[{key}]"), TextSpace::Preserve)));
+                }
+                IrRun::CiteGroup { keys } => {
+                    let joined = format!("[{}]", keys.join(", "));
+                    self = self.push(Run::default().push_text((joined, TextSpace::Preserve)));
+                }
+            }
+        }
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{Block, Document as IrDocument, Run as IrRun};
+    use std::io::Read;
+
+    #[test]
+    fn empty_document_writes_valid_zip() {
+        let doc = IrDocument::default();
+        let bytes = build_docx_v2(&doc).expect("build empty");
+        assert!(!bytes.is_empty(), "empty doc must still produce a zip");
+        // ZIP magic
+        assert_eq!(&bytes[0..2], b"PK", "must be a zip archive");
+    }
+
+    #[test]
+    fn heading_and_paragraph_round_trip() {
+        let doc = IrDocument {
+            blocks: vec![
+                Block::Heading {
+                    level: 1,
+                    runs: vec![IrRun::text("Глава 1")],
+                    label: None,
+                    numbered: true,
+                },
+                Block::Paragraph {
+                    runs: vec![IrRun::text("Тестовый абзац.")],
+                    align: crate::ir::Align::Both,
+                },
+            ],
+        };
+        let bytes = build_docx_v2(&doc).expect("build heading+para");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("docx zip");
+        let mut document_xml = String::new();
+        zip.by_name("word/document.xml")
+            .expect("document.xml")
+            .read_to_string(&mut document_xml)
+            .expect("read document.xml");
+        assert!(
+            document_xml.contains("Heading1") || document_xml.contains("Глава 1"),
+            "document.xml does not contain expected heading: {document_xml}"
+        );
+    }
+}

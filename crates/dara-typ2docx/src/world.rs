@@ -1,0 +1,343 @@
+//! Реализация [`typst::World`] для локального каталога проекта.
+//!
+//! Что делает World:
+//! * хранит `main()` — FileId корневого файла;
+//! * даёт evaluator'у доступ к исходникам (`source()`) и бинарным файлам
+//!   (`file()`), разрешая пути относительно project_root;
+//! * публикует индекс шрифтов (`book()`) и сами шрифты (`font()`);
+//! * сообщает текущее время для `datetime.today()`.
+//!
+//! Шрифты берутся из `typst-assets` (встроенный набор DejaVu / Linux Libertine)
+//! плюс системные шрифты из стандартных каталогов ОС (`/usr/share/fonts` и
+//! т. п.). Системный набор нужен ради Times New Roman: без него Typst пишет
+//! «unknown font family: times new roman» на layout-проходе `typst::compile`
+//! (нужен для PAGEREF-карты), хотя в самом `.docx` шрифт прописан в `styles.xml`.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, anyhow};
+use parking_lot::Mutex;
+use typst::diag::{FileError, FileResult};
+use typst::foundations::{Bytes, Datetime};
+use typst::syntax::{FileId, Source, VirtualPath};
+use typst::text::{Font, FontBook};
+use typst::utils::LazyHash;
+use typst::{Library, LibraryExt, World};
+
+/// Один загруженный шрифт (файл + индекс внутри коллекции .ttc).
+struct FontSlot {
+    bytes: Bytes,
+    index: u32,
+    // Ленивая инициализация самого Font — парсинг OTF/TTF дорог.
+    font: once_cell::sync::OnceCell<Option<Font>>,
+}
+
+impl FontSlot {
+    fn get(&self) -> Option<Font> {
+        self.font
+            .get_or_init(|| Font::new(self.bytes.clone(), self.index))
+            .clone()
+    }
+}
+
+/// Кэш содержимого файлов и исходников. Чтобы `source(id)` и `file(id)`
+/// возвращали стабильные ссылки (Source хранит `FileId` внутри себя и
+/// кэшируется typst'ом по указателю), мы держим их в Arc.
+#[derive(Default)]
+struct FileCache {
+    sources: HashMap<FileId, Source>,
+    bytes: HashMap<FileId, Bytes>,
+}
+
+pub struct ProjectWorld {
+    project_root: PathBuf,
+    main_id: FileId,
+    library: LazyHash<Library>,
+    book: LazyHash<FontBook>,
+    fonts: Vec<FontSlot>,
+    cache: Mutex<FileCache>,
+    /// Все bibitem-записи, найденные в исходниках при первом чтении
+    /// каждого файла. Сохраняем в порядке появления при `source(id)`,
+    /// дедуплицируя по ключу — если один и тот же файл прочитан повторно,
+    /// записи не дублируются.
+    bibitems: Mutex<Vec<crate::prep::RawBibItem>>,
+    bibitem_keys: Mutex<std::collections::HashSet<String>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct WorldOptions {
+    pub load_system_fonts: bool,
+}
+
+impl Default for WorldOptions {
+    fn default() -> Self {
+        Self {
+            load_system_fonts: true,
+        }
+    }
+}
+
+impl ProjectWorld {
+    pub fn new(project_root: &Path, entry: &Path) -> Result<Self> {
+        Self::new_with_options(project_root, entry, WorldOptions::default())
+    }
+
+    pub fn new_with_options(
+        project_root: &Path,
+        entry: &Path,
+        options: WorldOptions,
+    ) -> Result<Self> {
+        let project_root = project_root.to_path_buf();
+
+        // Относительный путь от project_root к entry — это VirtualPath.
+        let rel = entry
+            .strip_prefix(&project_root)
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|_| entry.file_name().map(PathBuf::from).unwrap_or_default());
+        let vp = VirtualPath::new(rel);
+        let main_id = FileId::new(None, vp);
+
+        let (book, fonts) =
+            load_fonts(options.load_system_fonts).context("не удалось собрать индекс шрифтов")?;
+
+        Ok(Self {
+            project_root,
+            main_id,
+            library: LazyHash::new(Library::builder().build()),
+            book: LazyHash::new(book),
+            fonts,
+            cache: Mutex::new(FileCache::default()),
+            bibitems: Mutex::new(Vec::new()),
+            bibitem_keys: Mutex::new(std::collections::HashSet::new()),
+        })
+    }
+
+    /// Возвращает все bibitem-записи (`#bibitem("k", [body])`), извлечённые
+    /// при чтении исходников. Порядок — first-seen-wins по ключу.
+    pub fn bibitems(&self) -> Vec<crate::prep::RawBibItem> {
+        self.bibitems.lock().clone()
+    }
+
+    /// Разрешает `FileId` в путь на диске.
+    fn resolve_path(&self, id: FileId) -> Result<PathBuf, FileError> {
+        if id.package().is_some() {
+            // Пакеты `@preview/...` не поддерживаем — для ВКР они не нужны.
+            return Err(FileError::Package(typst::diag::PackageError::Other(Some(
+                ecow::eco_format!("пакеты @preview не поддерживаются typ2docx"),
+            ))));
+        }
+        let vp = id.vpath();
+        vp.resolve(&self.project_root)
+            .ok_or_else(|| FileError::AccessDenied)
+    }
+
+    fn read_bytes(&self, id: FileId) -> FileResult<Bytes> {
+        if let Some(b) = self.cache.lock().bytes.get(&id) {
+            return Ok(b.clone());
+        }
+        let path = self.resolve_path(id)?;
+        let data = fs::read(&path).map_err(|e| FileError::from_io(e, &path))?;
+        let bytes = Bytes::new(data);
+        self.cache.lock().bytes.insert(id, bytes.clone());
+        Ok(bytes)
+    }
+}
+
+impl World for ProjectWorld {
+    fn library(&self) -> &LazyHash<Library> {
+        &self.library
+    }
+
+    fn book(&self) -> &LazyHash<FontBook> {
+        &self.book
+    }
+
+    fn main(&self) -> FileId {
+        self.main_id
+    }
+
+    fn source(&self, id: FileId) -> FileResult<Source> {
+        if let Some(s) = self.cache.lock().sources.get(&id) {
+            return Ok(s.clone());
+        }
+        let path = self.resolve_path(id)?;
+        let raw = fs::read_to_string(&path).map_err(|e| FileError::from_io(e, &path))?;
+
+        // Препроцессинг: вырезаем `#bibitem(...)` и заменяем `#src(...)`
+        // на sentinel-токены. Без этого typst-eval не даст нам доступ к
+        // ключам цитат (они теряются внутри `context { … }`).
+        let prepped = crate::prep::preprocess(&raw);
+        {
+            let mut keys = self.bibitem_keys.lock();
+            let mut all = self.bibitems.lock();
+            for item in prepped.bibitems {
+                if keys.insert(item.key.clone()) {
+                    all.push(item);
+                }
+            }
+        }
+
+        let source = Source::new(id, prepped.text);
+        self.cache.lock().sources.insert(id, source.clone());
+        Ok(source)
+    }
+
+    fn file(&self, id: FileId) -> FileResult<Bytes> {
+        self.read_bytes(id)
+    }
+
+    fn font(&self, index: usize) -> Option<Font> {
+        self.fonts.get(index)?.get()
+    }
+
+    fn today(&self, offset: Option<i64>) -> Option<Datetime> {
+        let (year, month, day, _, _, _) = utc_now_parts(offset)?;
+        Datetime::from_ymd(year, month, day)
+    }
+}
+
+/// Convert Unix epoch days into proleptic Gregorian `(year, month, day)` using
+/// Howard Hinnant's civil-from-days algorithm.
+fn civil_from_days(days_since_epoch: i64) -> (i32, u8, u8) {
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    (year as i32, m as u8, d as u8)
+}
+
+/// Return current UTC (or fixed-hour offset) `(year, month, day, hour, minute, second)`.
+///
+/// Rejects offsets outside `-23..=23` hours.
+pub(crate) fn utc_now_parts(offset_hours: Option<i64>) -> Option<(i32, u8, u8, u8, u8, u8)> {
+    let offset_secs = match offset_hours {
+        Some(hours) if (-23..=23).contains(&hours) => hours * 3_600,
+        Some(_) => return None,
+        None => 0,
+    };
+    let unix_secs =
+        i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?;
+    let shifted = unix_secs.checked_add(offset_secs)?;
+    let days = shifted.div_euclid(86_400);
+    let secs_of_day = shifted.rem_euclid(86_400) as u32;
+    let (year, month, day) = civil_from_days(days);
+    let hour = (secs_of_day / 3_600) as u8;
+    let minute = ((secs_of_day % 3_600) / 60) as u8;
+    let second = (secs_of_day % 60) as u8;
+    Some((year, month, day, hour, minute, second))
+}
+
+/// Собирает FontBook + слоты шрифтов из встроенного набора typst-assets
+/// плюс системных шрифтов из стандартных каталогов ОС.
+fn load_fonts(load_system_fonts: bool) -> Result<(FontBook, Vec<FontSlot>)> {
+    let mut book = FontBook::new();
+    let mut slots: Vec<FontSlot> = Vec::new();
+
+    // 1. Встроенные typst-assets — стабильная fallback-коллекция.
+    for bytes in typst_assets::fonts() {
+        add_font_family(&mut book, &mut slots, Arc::new(bytes.to_vec()));
+    }
+
+    // 2. Системные шрифты нужны для layout-прохода typst::compile (PAGEREF-
+    //    карта). Для docx-only пути typst-eval строит Content без layout-метрик,
+    //    а Word получит шрифты из styles.xml; пропуск рекурсивного обхода
+    //    /usr/share/fonts заметно ускоряет обычную сборку VKR.docx.
+    if load_system_fonts {
+        for dir in system_font_dirs() {
+            collect_fonts_from_dir(&dir, &mut book, &mut slots);
+        }
+    }
+
+    if slots.is_empty() {
+        return Err(anyhow!(
+            "ни один шрифт не загружен — включите feature 'fonts' у typst-assets"
+        ));
+    }
+
+    Ok((book, slots))
+}
+
+/// Стандартные каталоги системных шрифтов: общесистемные и домашний каталог
+/// пользователя.
+fn system_font_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![
+        PathBuf::from("/usr/share/fonts"),
+        PathBuf::from("/usr/local/share/fonts"),
+    ];
+    if let Ok(home) = std::env::var("HOME") {
+        dirs.push(Path::new(&home).join(".local/share/fonts"));
+        dirs.push(Path::new(&home).join(".fonts"));
+    }
+    dirs
+}
+
+/// Рекурсивно читает все шрифтовые файлы каталога и добавляет их в FontBook.
+fn collect_fonts_from_dir(dir: &Path, book: &mut FontBook, slots: &mut Vec<FontSlot>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return; // каталога нет или нет доступа — пропускаем молча
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_fonts_from_dir(&path, book, slots);
+            continue;
+        }
+        let is_font_file = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "ttc" | "otf"));
+        if !is_font_file {
+            continue;
+        }
+        if let Ok(bytes) = fs::read(&path) {
+            add_font_family(book, slots, Arc::new(bytes));
+        }
+    }
+}
+
+fn add_font_family(book: &mut FontBook, slots: &mut Vec<FontSlot>, data: Arc<Vec<u8>>) {
+    // TTC-коллекции могут содержать несколько шрифтов; пробуем индексы 0..N
+    // до первой неудачи.
+    let bytes = Bytes::new((*data).clone());
+    for index in 0.. {
+        let Some(font) = Font::new(bytes.clone(), index) else {
+            break;
+        };
+        book.push(font.info().clone());
+        slots.push(FontSlot {
+            bytes: bytes.clone(),
+            index,
+            font: once_cell::sync::OnceCell::from(Some(font)),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn civil_from_days_handles_epoch_leap_day_and_negative_days() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(-1), (1969, 12, 31));
+        assert_eq!(civil_from_days(19_782), (2024, 2, 29));
+    }
+
+    #[test]
+    fn utc_now_parts_rejects_out_of_range_offsets() {
+        assert!(utc_now_parts(None).is_some());
+        assert!(utc_now_parts(Some(3)).is_some());
+        assert_eq!(utc_now_parts(Some(24)), None);
+        assert_eq!(utc_now_parts(Some(-24)), None);
+    }
+}

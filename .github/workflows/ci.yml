@@ -1,0 +1,122 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (fmt, clippy, test, bdd, bench, doc, deny, 100% cov)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy, llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-llvm-cov
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Run tests
+        run: cargo test --workspace --all-features
+      - name: Run Cucumber BDD suite
+        run: cargo test -p dara-bdd
+      - name: Compile benchmarks
+        run: cargo bench --workspace --no-run
+      - name: Build Rustdoc
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --all-features --no-deps
+      - name: Check advisories, bans, licenses, and sources
+        run: cargo deny check
+      - name: Enforce 100% line coverage across core Rust library crates
+        run: >
+          cargo llvm-cov --workspace --exclude dara-bdd --exclude dara-typ2docx
+          --fail-under-lines 100 --summary-only
+      - name: Enforce line coverage floor for dara-typ2docx
+        run: cargo llvm-cov -p dara-typ2docx --fail-under-lines 75 --summary-only
+
+  python:
+    name: Python SSOT (ruff, mypy, pytest 100% cov, drift check, bench)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
+      - name: Run Ruff lint
+        run: uv run --directory python/dara-ssot ruff check .
+      - name: Run Ruff format check
+        run: uv run --directory python/dara-ssot ruff format --check .
+      - name: Run strict Mypy
+        run: uv run --directory python/dara-ssot mypy --strict src tests
+      - name: Run Pytest with 100% branch coverage
+        run: >
+          uv run --directory python/dara-ssot pytest
+          --cov=dara_ssot --cov-branch --cov-fail-under=100 -v
+      - name: Run Python SSOT microbenchmarks
+        run: uv run --directory python/dara-ssot python benchmarks/bench_ssot.py
+      - name: Verify Typst SSOT artifacts and currency-leak scan
+        run: |
+          uv run --directory python/dara-ssot dara-ssot \
+            --registry examples/acme_registry.py \
+            --out-dir ../../typst/dara-dsl/examples/generated \
+            --scan ../../typst/dara-dsl \
+            --check
+
+  node:
+    name: Node GEO & CSP Linter (100% cov, bdd, bench)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - name: Run Node tests and enforce 100% line & function coverage
+        run: >
+          node --test --experimental-test-coverage
+          --test-coverage-lines=100 --test-coverage-functions=100
+          --test-coverage-exclude='packages/dara-geo-lint/test/**'
+          packages/dara-geo-lint/test/*.test.mjs
+      - name: Run Node microbenchmarks
+        run: node packages/dara-geo-lint/benchmarks/bench-geo-lint.mjs
+
+  lint:
+    name: Repo Lints (yamllint, actionlint, shellcheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
+      - name: Check shell scripts with ShellCheck
+        run: shellcheck scripts/lint.sh
+      - name: Check workflows with actionlint
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@latest
+          "$(go env GOPATH)/bin/actionlint"
+      - name: Check YAML with yamllint
+        run: uvx yamllint -c .yamllint.yml .github/workflows/ci.yml .yamllint.yml
+
+  gitleaks:
+    name: Secret Scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
