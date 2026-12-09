@@ -1456,3 +1456,38 @@ async fn handlers_headers_and_principal_error_branches() {
 
     let _unused: HashMap<String, String> = HashMap::new();
 }
+
+#[tokio::test]
+async fn pkce_verifier_accepts_dash_underscore_and_principal_rejects_non_utf8_auth() {
+    let verifier = "Abcd_Efgh-Ijkl_Mnop-Qrst_Uvwx-Yz01_2345-6789";
+    let challenge = compute_s256_challenge(verifier);
+    assert!(verify_pkce_s256(verifier, &challenge));
+
+    let cfg = McpOAuthConfig::try_new(
+        "https://auth.example.test",
+        "https://auth.example.test/mcp",
+        "Acme MCP",
+        vec![Scope::try_new("mcp:read").unwrap()],
+    )
+    .unwrap()
+    .with_external_consent_auth();
+    let state = Arc::new(McpOAuthState::try_new(cfg, Arc::new(InMemoryOAuthStore::new())).unwrap());
+    let app = Router::new()
+        .route(
+            "/protected",
+            get(|_: McpPrincipal| async { StatusCode::OK }),
+        )
+        .with_state(state);
+    let non_utf8 = axum::http::HeaderValue::from_bytes(b"\xff").unwrap();
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/protected")
+                .header(header::AUTHORIZATION, non_utf8)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}

@@ -205,6 +205,11 @@ fn real_env_wrappers_and_invalid_unicode_behave_cleanly() {
         Err(ConfigError::InvalidUnicode("DARA_CFG_BAD_UTF8".to_string()))
     );
 
+    assert_eq!(
+        optional_var_or("DARA_CFG_BAD_UTF8", "fallback"),
+        Err(ConfigError::InvalidUnicode("DARA_CFG_BAD_UTF8".to_string()))
+    );
+
     for k in [
         "DATABASE_URL",
         "REDIS_URL",
@@ -217,4 +222,31 @@ fn real_env_wrappers_and_invalid_unicode_behave_cleanly() {
     ] {
         std::env::remove_var(k);
     }
+}
+
+#[test]
+fn env_and_http_config_propagate_provider_errors_and_invalid_try_new() {
+    let err_on = |target: &'static str| {
+        move |key: &str| -> Result<Option<String>, ConfigError> {
+            if key == target {
+                Err(ConfigError::InvalidUnicode(key.to_string()))
+            } else {
+                Ok(None)
+            }
+        }
+    };
+
+    assert!(required_var_from("K", err_on("K")).is_err());
+    assert!(optional_var_from("K", err_on("K")).is_err());
+    assert!(port_from("K", 8080, err_on("K")).is_err());
+    assert!(bool_var_from("K", true, err_on("K")).is_err());
+    assert!(u64_var_from("K", 1, err_on("K")).is_err());
+
+    assert!(HttpServerConfig::try_new("", 8080).is_err());
+    assert!(HttpServerConfig::try_new("127.0.0.1", 0).is_err());
+
+    for bad_key in ["SERVER_ADDR", "LISTEN_ADDR", "HOST", "PORT"] {
+        assert!(HttpServerConfig::from_provider(err_on(bad_key)).is_err());
+    }
+    assert!(HttpServerConfig::from_provider(map_provider(&[("HOST", "   ")])).is_err());
 }

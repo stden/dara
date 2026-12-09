@@ -332,3 +332,28 @@ fn emit_kotlin_expr(expr: &Expr) -> Result<String, RulesError> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{TableName, VarName};
+
+    #[test]
+    fn emit_rust_and_kotlin_propagate_nested_unknown_op_errors() {
+        let nested_bogus = Expr::TableLookup {
+            op: "lookup_tier".to_string(),
+            table: TableName::from("discounts"),
+            args: vec![Expr::Operation {
+                op: "add".to_string(),
+                args: vec![Expr::Operation {
+                    op: "bogus".to_string(),
+                    args: vec![Expr::Variable {
+                        var: VarName::from("qty"),
+                    }],
+                }],
+            }],
+        };
+        assert!(emit_rust_expr(&nested_bogus).is_err());
+        assert!(emit_kotlin_expr(&nested_bogus).is_err());
+    }
+}

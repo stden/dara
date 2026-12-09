@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use dara_rag::{
     chunk_markdown, deterministic_point_id, ApiKey, ChunkConfig, CollectionName, DistanceMetric,
-    DocPath, Embedder, OllamaEmbedder, OpenAiEmbedder, PointId, QdrantClient,
+    DocPath, Embedder, OllamaEmbedder, OpenAiEmbedder, PointId, QdrantClient, QdrantPoint,
+    RagError,
 };
 use serde_json::json;
 use wiremock::{
@@ -513,6 +514,252 @@ async fn rag_clients_cover_errors_empty_batches_pagination_and_reindexing() {
         .await;
     assert!(qdrant
         .search(&same_col, "query", &ollama, 2, None)
+        .await
+        .is_err());
+}
+
+struct FailingEmbedder;
+
+impl Embedder for FailingEmbedder {
+    fn embed_batch<'a>(
+        &'a self,
+        _texts: &'a [String],
+    ) -> dara_rag::EmbedFuture<'a, Result<Vec<Vec<f32>>, RagError>> {
+        Box::pin(async { Err(RagError::Embedding("mock failure".to_string())) })
+    }
+}
+
+#[tokio::test]
+async fn rag_covers_chunk_overlap_edge_and_http_error_propagation_regions() {
+    // chunker: overlap >= natural break distance so next_start <= start triggers
+    let overlap_chunks = chunk_markdown(
+        &DocPath::from("docs/overlap.txt"),
+        "abcdefghij\nklmnopqrstuvwxyz0123456789",
+        &ChunkConfig::new(20, 15),
+    );
+    assert!(overlap_chunks.len() >= 2);
+
+    // Invalid header value in OpenAiEmbedder
+    assert!(OpenAiEmbedder::try_new(
+        "https://api.example.test",
+        Some("bad\nkey"),
+        "text-embedding-3-small",
+    )
+    .is_err());
+
+    // Bind then drop an ephemeral port so connect() fails immediately
+    let unused_port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let dead_url = format!("http://127.0.0.1:{unused_port}");
+
+    let openai_dead = OpenAiEmbedder::try_new(&dead_url, Some("k"), "m").unwrap();
+    assert!(openai_dead.embed_one("hi").await.is_err());
+
+    let ollama_dead = OllamaEmbedder::try_new(&dead_url, "m").unwrap();
+    assert!(ollama_dead.embed_one("hi").await.is_err());
+
+    let dead_qdrant = QdrantClient::try_new(&dead_url, None).unwrap();
+    let col = CollectionName::from("err_col");
+    let doc = DocPath::from("docs/err.md");
+    assert!(dead_qdrant
+        .ensure_collection(&col, 3, DistanceMetric::Cosine)
+        .await
+        .is_err());
+    assert!(dead_qdrant
+        .existing_point_ids_for_doc(&col, &doc)
+        .await
+        .is_err());
+    let sample_pt = QdrantPoint {
+        id: PointId::from(uuid::Uuid::new_v4()),
+        vector: vec![0.1, 0.2, 0.3],
+        payload: json!({}),
+    };
+    assert!(dead_qdrant
+        .upsert_points(&col, std::slice::from_ref(&sample_pt))
+        .await
+        .is_err());
+    assert!(dead_qdrant
+        .delete_points(&col, &[sample_pt.id])
+        .await
+        .is_err());
+    assert!(dead_qdrant
+        .index_document(
+            &col,
+            &doc,
+            "hello",
+            &BTreeMap::new(),
+            &ChunkConfig::default(),
+            &FailingEmbedder,
+        )
+        .await
+        .is_err());
+
+    // Malformed 200 JSON responses & HTTP 500 error propagation via wiremock
+    let mock = MockServer::start().await;
+    let openai_bad = OpenAiEmbedder::try_new(mock.uri(), Some("k"), "m").unwrap();
+    let ollama_bad = OllamaEmbedder::try_new(mock.uri(), "m").unwrap();
+
+    Mock::given(method("POST"))
+        .and(path("/v1/embeddings"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("{not-json"))
+        .mount(&mock)
+        .await;
+    assert!(openai_bad.embed_one("hi").await.is_err());
+
+    Mock::given(method("POST"))
+        .and(path("/api/embed"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("{not-json"))
+        .up_to_n_times(1)
+        .mount(&mock)
+        .await;
+    assert!(ollama_bad.embed_one("hi").await.is_err());
+
+    // Valid ollama response for dead_qdrant.search and FailingEmbedder for search error
+    Mock::given(method("POST"))
+        .and(path("/api/embed"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "embeddings": [[0.1, 0.2, 0.3]]
+        })))
+        .mount(&mock)
+        .await;
+    assert!(dead_qdrant
+        .search(&col, "q", &ollama_bad, 1, None)
+        .await
+        .is_err());
+    assert!(dead_qdrant
+        .search(&col, "q", &FailingEmbedder, 1, None)
+        .await
+        .is_err());
+
+    let qdrant = QdrantClient::try_new(mock.uri(), None).unwrap();
+
+    // ensure_collection: GET returns 404 then PUT fails on transport (listener closes after first request)
+    let once_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let once_addr = once_listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = once_listener.accept().await {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut buf = [0u8; 512];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+        }
+    });
+    let once_qdrant = QdrantClient::try_new(format!("http://{once_addr}"), None).unwrap();
+    assert!(once_qdrant
+        .ensure_collection(&col, 3, DistanceMetric::Cosine)
+        .await
+        .is_err());
+    let _ = server_task.await;
+
+    // ensure_collection: GET 404 -> PUT 500
+    Mock::given(method("GET"))
+        .and(path("/collections/err_col"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&mock)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/collections/err_col"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&mock)
+        .await;
+    assert!(qdrant
+        .ensure_collection(&col, 3, DistanceMetric::Cosine)
+        .await
+        .is_err());
+
+    // upsert_points 500 & delete_points 500
+    Mock::given(method("PUT"))
+        .and(path("/collections/err_col/points"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&mock)
+        .await;
+    assert!(qdrant
+        .upsert_points(&col, std::slice::from_ref(&sample_pt))
+        .await
+        .is_err());
+
+    Mock::given(method("POST"))
+        .and(path("/collections/err_col/points/delete"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&mock)
+        .await;
+    assert!(qdrant.delete_points(&col, &[sample_pt.id]).await.is_err());
+
+    // existing_point_ids_for_doc 500 and invalid JSON
+    Mock::given(method("POST"))
+        .and(path("/collections/err_col/points/scroll"))
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(1)
+        .mount(&mock)
+        .await;
+    assert!(qdrant.existing_point_ids_for_doc(&col, &doc).await.is_err());
+
+    Mock::given(method("POST"))
+        .and(path("/collections/err_col/points/scroll"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("{not-json"))
+        .up_to_n_times(1)
+        .mount(&mock)
+        .await;
+    assert!(qdrant.existing_point_ids_for_doc(&col, &doc).await.is_err());
+
+    // search 200 invalid JSON
+    Mock::given(method("POST"))
+        .and(path("/collections/err_col/points/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("{not-json"))
+        .mount(&mock)
+        .await;
+    assert!(qdrant
+        .search(&col, "q", &ollama_bad, 1, None)
+        .await
+        .is_err());
+
+    // index_document failing on embed_batch, failing on upsert, and failing on delete_points
+    Mock::given(method("POST"))
+        .and(path("/collections/err_col/points/scroll"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "result": { "points": [{ "id": sample_pt.id }] }
+        })))
+        .mount(&mock)
+        .await;
+    assert!(qdrant
+        .index_document(
+            &col,
+            &doc,
+            "new content",
+            &BTreeMap::new(),
+            &ChunkConfig::default(),
+            &FailingEmbedder,
+        )
+        .await
+        .is_err());
+    assert!(qdrant
+        .index_document(
+            &col,
+            &doc,
+            "new content",
+            &BTreeMap::new(),
+            &ChunkConfig::default(),
+            &ollama_bad,
+        )
+        .await
+        .is_err());
+
+    let empty_doc = "   ";
+    assert!(qdrant
+        .index_document(
+            &col,
+            &doc,
+            empty_doc,
+            &BTreeMap::new(),
+            &ChunkConfig::default(),
+            &ollama_bad,
+        )
         .await
         .is_err());
 }

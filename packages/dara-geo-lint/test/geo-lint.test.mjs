@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -270,6 +270,35 @@ test('auditStaticSite, checkPerfBudget, and runCli cover success, missing files,
       encoding: 'utf8',
     });
     assert.match(stdout, /^OK: audited/);
+
+    // Cover section.links ?? [], undefined validator inputs, missing required files, and walkFiles skips
+    const noLinksLlms = generateLlmsTxt({
+      title: 'Acme',
+      summary: 'Summary',
+      sections: [{ heading: 'Empty' }],
+    });
+    assert.match(noLinksLlms, /## Empty/);
+    assert.ok(validateLlmsTxt(undefined).length > 0);
+    assert.ok(validateSitemapXml(undefined).length > 0);
+    assert.ok(validateRobotsTxt(undefined).length > 0);
+
+    const emptyDir = mkdtempSync(join(tmpdir(), 'dara-geo-empty-'));
+    try {
+      mkdirSync(join(emptyDir, 'node_modules'), { recursive: true });
+      writeFileSync(join(emptyDir, 'node_modules', 'skip.js'), 'x');
+      mkdirSync(join(emptyDir, '.git'), { recursive: true });
+      writeFileSync(join(emptyDir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+      symlinkSync(join(outDir, 'index.html'), join(emptyDir, 'link.html'));
+
+      const missingAudit = auditStaticSite(emptyDir, { requireMcpManifest: true });
+      assert.equal(missingAudit.ok, false);
+      assert.ok(missingAudit.errors.includes(`missing ${DiscoveryFile.LLMS_TXT}`));
+      assert.ok(missingAudit.errors.includes(`missing ${DiscoveryFile.SITEMAP_XML}`));
+      assert.ok(missingAudit.errors.includes(`missing ${DiscoveryFile.ROBOTS_TXT}`));
+      assert.ok(missingAudit.errors.includes(`missing ${DiscoveryFile.MCP_JSON}`));
+    } finally {
+      rmSync(emptyDir, { recursive: true, force: true });
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

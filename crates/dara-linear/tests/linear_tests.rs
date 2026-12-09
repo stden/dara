@@ -405,4 +405,7 @@ async fn linear_client_queries_mutates_and_retries_rate_limits() {
     let env_err = LinearApiKey::from_env().unwrap_err();
     assert!(matches!(env_err, LinearError::InvalidApiKey));
     assert!(!env_err.to_string().is_empty());
+
+    assert!(serde_json::from_str::<IssuePriority>("\"high\"").is_err());
+    assert!(serde_json::from_str::<WorkflowStateKind>("123").is_err());
 }

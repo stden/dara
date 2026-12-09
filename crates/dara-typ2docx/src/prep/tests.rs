@@ -106,9 +106,13 @@ mod tests {
             r#"#bibitem('unterminated)"#,
             r#"#bibitem("unterminated"#,
             r#"#bibitem("a\"b", [body with "escaped \" quote"])"#,
-            // unclosed string literal & nested string with escaped quote
+            // unclosed string literal, nested string with escaped quote, and citation _/:
             r#"#bibitem("q", ["unterminated"#,
             r#""escaped \" string" #src(<>) #src(no_angle) #src(<k"#,
+            r#"Ref #src(<ref_1:2>)"#,
+            "/* unclosed block comment",
+            r#"#bibitem("no_body")"#,
+            r#"#bibitem("unclosed_body", [missing close"#,
         ];
         for case in cases {
             let _ = preprocess(case);

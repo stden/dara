@@ -156,6 +156,16 @@ fn metadata_parser_handles_english_keys_errors_edges_and_xml_escaping() {
     edge_missing_dst.insert("from".into(), Value::Str("n1".into()));
     edge_missing_dst.insert("to".into(), Value::Str("ghost2".into()));
 
+    let mut node_missing_id = Dict::new();
+    node_missing_id.insert("label".into(), Value::Str("NoId".into()));
+    let mut bad_nodes_root = Dict::new();
+    bad_nodes_root.insert("kind".into(), Value::Str(KIND_FLOWCHART.into()));
+    bad_nodes_root.insert(
+        "nodes".into(),
+        Value::Array(Array::from_iter([Value::Dict(node_missing_id)])),
+    );
+    assert!(flowchart_from_metadata_value(&Value::Dict(bad_nodes_root)).is_none());
+
     let mut root = Dict::new();
     root.insert("kind".into(), Value::Str(KIND_FLOWCHART.into()));
     root.insert(

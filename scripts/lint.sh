@@ -11,7 +11,9 @@ cargo test --workspace --all-features
 cargo test -p dara-bdd
 cargo bench --workspace --no-run
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
-cargo llvm-cov --workspace --exclude dara-bdd --fail-under-lines 100 --summary-only
+cargo llvm-cov --workspace --exclude dara-bdd \
+  --fail-under-lines 100 --fail-under-functions 100 \
+  --fail-under-regions 99 --summary-only
 
 if command -v cargo-deny >/dev/null 2>&1; then
   cargo deny check
@@ -51,6 +53,7 @@ fi
 node --test \
   --experimental-test-coverage \
   --test-coverage-lines=100 \
+  --test-coverage-branches=100 \
   --test-coverage-functions=100 \
   --test-coverage-exclude='packages/dara-geo-lint/test/**' \
   packages/dara-geo-lint/test/*.test.mjs

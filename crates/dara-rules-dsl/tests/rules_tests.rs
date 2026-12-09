@@ -595,3 +595,242 @@ fn evaluator_covers_all_operators_runtime_errors_and_overflows() {
     assert_err_display(&bad_op_rs.generate_js_esm().unwrap_err());
     assert_err_display(&bad_op_rs.generate_kotlin("com.example").unwrap_err());
 }
+
+#[test]
+fn eval_validate_model_and_codegen_cover_remaining_error_regions() {
+    let empty_inputs = BTreeMap::new();
+    let ghost = Expr::Variable {
+        var: VarName::from("ghost"),
+    };
+
+    // Eval helper to run arbitrary hand-built Expr cleanly
+    let eval_expr = |expr: Expr| {
+        let rs = minimal_ruleset("r", BTreeMap::new(), expr);
+        rs.evaluate("r", &empty_inputs)
+    };
+
+    // 1. Arithmetic overflows (floor_divide i64::MIN / -1, subtract, multiply, negate)
+    assert!(eval_expr(Expr::Operation {
+        op: "floor_divide".into(),
+        args: vec![
+            Expr::Literal(RuleValue::Integer(i64::MIN)),
+            Expr::Literal(RuleValue::Integer(-1)),
+        ],
+    })
+    .is_err());
+    assert!(eval_expr(Expr::Operation {
+        op: "subtract".into(),
+        args: vec![
+            Expr::Literal(RuleValue::Integer(i64::MIN)),
+            Expr::Literal(RuleValue::Integer(1)),
+        ],
+    })
+    .is_err());
+    assert!(eval_expr(Expr::Operation {
+        op: "multiply".into(),
+        args: vec![
+            Expr::Literal(RuleValue::Integer(i64::MAX)),
+            Expr::Literal(RuleValue::Integer(2)),
+        ],
+    })
+    .is_err());
+    assert!(eval_expr(Expr::Operation {
+        op: "negate".into(),
+        args: vec![Expr::Literal(RuleValue::Integer(i64::MIN))],
+    })
+    .is_err());
+
+    // 2. Error propagation inside every Expr variant & OpCode
+    assert!(eval_expr(Expr::TableLookup {
+        op: "lookup_tier".into(),
+        table: TableName::from("discounts"),
+        args: vec![ghost.clone()],
+    })
+    .is_err());
+    assert!(eval_expr(Expr::TableLookup {
+        op: "lookup_tier".into(),
+        table: TableName::from("discounts"),
+        args: vec![Expr::Literal(RuleValue::Boolean(true))],
+    })
+    .is_err());
+
+    for (op, args) in [
+        ("bogus", vec![]),
+        (
+            "if",
+            vec![
+                ghost.clone(),
+                Expr::Literal(RuleValue::Integer(1)),
+                Expr::Literal(RuleValue::Integer(2)),
+            ],
+        ),
+        ("and", vec![ghost.clone()]),
+        (
+            "and",
+            vec![
+                Expr::Literal(RuleValue::Boolean(true)),
+                Expr::Literal(RuleValue::Integer(1)),
+            ],
+        ),
+        ("or", vec![ghost.clone()]),
+        (
+            "or",
+            vec![
+                Expr::Literal(RuleValue::Boolean(false)),
+                Expr::Literal(RuleValue::Integer(1)),
+            ],
+        ),
+        ("not", vec![ghost.clone()]),
+        ("not", vec![Expr::Literal(RuleValue::Integer(1))]),
+        (
+            "eq",
+            vec![ghost.clone(), Expr::Literal(RuleValue::Integer(1))],
+        ),
+        (
+            "eq",
+            vec![Expr::Literal(RuleValue::Integer(1)), ghost.clone()],
+        ),
+        ("sum", vec![ghost.clone()]),
+        (
+            "count",
+            vec![ghost.clone(), Expr::Literal(RuleValue::Integer(1))],
+        ),
+        (
+            "count",
+            vec![Expr::Literal(RuleValue::Integers(vec![1])), ghost.clone()],
+        ),
+        (
+            "count",
+            vec![
+                Expr::Literal(RuleValue::Integers(vec![1])),
+                Expr::Literal(RuleValue::Boolean(true)),
+            ],
+        ),
+        (
+            "count",
+            vec![
+                Expr::Literal(RuleValue::Integer(1)),
+                Expr::Literal(RuleValue::Integer(1)),
+            ],
+        ),
+        (
+            "add",
+            vec![ghost.clone(), Expr::Literal(RuleValue::Integer(1))],
+        ),
+        (
+            "subtract",
+            vec![ghost.clone(), Expr::Literal(RuleValue::Integer(1))],
+        ),
+        (
+            "multiply",
+            vec![ghost.clone(), Expr::Literal(RuleValue::Integer(1))],
+        ),
+        (
+            "floor_divide",
+            vec![ghost.clone(), Expr::Literal(RuleValue::Integer(1))],
+        ),
+        ("negate", vec![ghost.clone()]),
+        (
+            "min",
+            vec![ghost.clone(), Expr::Literal(RuleValue::Integer(1))],
+        ),
+        (
+            "max",
+            vec![ghost.clone(), Expr::Literal(RuleValue::Integer(1))],
+        ),
+        (
+            "clamp",
+            vec![
+                ghost.clone(),
+                Expr::Literal(RuleValue::Integer(0)),
+                Expr::Literal(RuleValue::Integer(10)),
+            ],
+        ),
+        (
+            "lt",
+            vec![ghost.clone(), Expr::Literal(RuleValue::Integer(1))],
+        ),
+        (
+            "lte",
+            vec![ghost.clone(), Expr::Literal(RuleValue::Integer(1))],
+        ),
+        (
+            "gt",
+            vec![ghost.clone(), Expr::Literal(RuleValue::Integer(1))],
+        ),
+        (
+            "gte",
+            vec![ghost.clone(), Expr::Literal(RuleValue::Integer(1))],
+        ),
+    ] {
+        assert!(eval_expr(Expr::Operation {
+            op: op.to_string(),
+            args,
+        })
+        .is_err());
+    }
+
+    // 3. model::evaluate_integer & model::verify_examples evaluation failure
+    let ghost_rs = minimal_ruleset("r", BTreeMap::new(), ghost.clone());
+    assert!(ghost_rs.evaluate_integer("r", &empty_inputs).is_err());
+
+    let mut bad_example_rs = minimal_ruleset("r", BTreeMap::new(), ghost.clone());
+    bad_example_rs.rules[0]
+        .examples
+        .push(dara_rules_dsl::RuleExample {
+            inputs: BTreeMap::new(),
+            expected: RuleValue::Integer(0),
+        });
+    assert!(bad_example_rs.verify_examples().is_err());
+
+    // 4. validate::validate_inputs out-of-range integer & validate::infer_expr_type nested lookup error
+    let int_inputs = BTreeMap::from([(
+        VarName::from("qty"),
+        InputSpec {
+            value_type: ValueType::Integer,
+            min: None,
+            max: None,
+            min_items: None,
+            max_items: None,
+        },
+    )]);
+    let ok_rs = minimal_ruleset(
+        "r",
+        int_inputs,
+        Expr::Variable {
+            var: VarName::from("qty"),
+        },
+    );
+    let oversized_input =
+        BTreeMap::from([("qty".to_string(), RuleValue::Integer(MAX_SAFE_INTEGER + 1))]);
+    assert!(ok_rs.evaluate("r", &oversized_input).is_err());
+
+    let bad_lookup_validate = minimal_ruleset(
+        "r",
+        BTreeMap::new(),
+        Expr::TableLookup {
+            op: "lookup_tier".into(),
+            table: TableName::from("discounts"),
+            args: vec![ghost],
+        },
+    );
+    assert!(bad_lookup_validate.generate_rust().is_err());
+
+    // 5. generate_js_esm nested lookup/op error propagation
+    let nested_js_err = minimal_ruleset(
+        "r",
+        BTreeMap::new(),
+        Expr::TableLookup {
+            op: "lookup_tier".into(),
+            table: TableName::from("discounts"),
+            args: vec![Expr::Operation {
+                op: "add".into(),
+                args: vec![Expr::Operation {
+                    op: "bogus".into(),
+                    args: vec![],
+                }],
+            }],
+        },
+    );
+    assert!(nested_js_err.generate_js_esm().is_err());
+}

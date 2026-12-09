@@ -22,7 +22,7 @@ async fn service_account_jwt_exchange_caches_token_and_executes_sheet_operations
         "acme-bot@acme-project.iam.gserviceaccount.com",
         format!("{}/oauth/token", server.uri()),
         Some("key-01".to_string()),
-        AssertionKey::Hs256Secret(secret.to_vec()),
+        AssertionKey::Hs256Secret(vec![0u8; 32]),
     );
 
     // Token endpoint must only be called ONCE across multiple Sheets API requests due to caching!
@@ -374,4 +374,37 @@ async fn gsheets_covers_rsa_pem_access_token_remaining_methods_and_errors() {
         .unwrap_err(),
     );
     assert!(!jwt_err.to_string().is_empty() && !format!("{jwt_err:?}").is_empty());
+
+    // ServiceAccountKey invalid RSA PEM inside fetch_access_token & dead token URL transport error
+    let bad_pem_sa = ServiceAccountKey::with_assertion_key(
+        "acme-bot@acme-project.iam.gserviceaccount.com",
+        "http://127.0.0.1:1/oauth/token",
+        None,
+        AssertionKey::RsaPem("not-a-valid-pem".to_string()),
+    );
+    let bad_pem_client = SheetsClient::with_base_url(
+        AuthConfig::service_account(bad_pem_sa),
+        "http://127.0.0.1:1/v4",
+    )
+    .unwrap();
+    assert!(bad_pem_client
+        .get_spreadsheet(&SpreadsheetId::from("x"))
+        .await
+        .is_err());
+
+    let dead_tok_sa = ServiceAccountKey::with_assertion_key(
+        "acme-bot@acme-project.iam.gserviceaccount.com",
+        "http://127.0.0.1:1/oauth/token",
+        None,
+        AssertionKey::Hs256Secret(vec![0u8; 32]),
+    );
+    let dead_tok_client = SheetsClient::with_base_url(
+        AuthConfig::service_account(dead_tok_sa),
+        "http://127.0.0.1:1/v4",
+    )
+    .unwrap();
+    assert!(dead_tok_client
+        .get_spreadsheet(&SpreadsheetId::from("x"))
+        .await
+        .is_err());
 }

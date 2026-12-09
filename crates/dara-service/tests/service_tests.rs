@@ -357,6 +357,14 @@ async fn bearer_auth_handles_all_header_and_extractor_paths() {
             .header(header::AUTHORIZATION, "Bearer wrong-token")
             .body(Body::empty())
             .unwrap(),
+        Request::builder()
+            .uri("/whoami")
+            .header(
+                header::AUTHORIZATION,
+                axum::http::HeaderValue::from_bytes(b"\xff").unwrap(),
+            )
+            .body(Body::empty())
+            .unwrap(),
     ] {
         let res = app.clone().oneshot(bad_req).await.unwrap();
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);

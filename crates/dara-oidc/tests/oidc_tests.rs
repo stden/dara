@@ -813,4 +813,46 @@ async fn oidc_error_paths_rng_failure_cookies_and_jwks_edges() {
         build_cookie_header(&cookie_err_cfg, "bad\nname", "val", 60, "/"),
         Err(OidcError::Http(_))
     ));
+
+    // Empty JWKS array with kid=None covers jwks.keys.first()? None branch
+    let jwks_srv = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/jwks-empty"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "keys": [] })))
+        .mount(&jwks_srv)
+        .await;
+    let empty_cfg = OidcConfig::new(
+        "c",
+        "s",
+        jwks_srv.uri(),
+        "https://app.example.test/cb",
+        b"synthetic-32-byte-session-secret-key!!",
+        OidcEndpoints::custom(
+            format!("{}/auth", jwks_srv.uri()),
+            format!("{}/token", jwks_srv.uri()),
+            format!("{}/jwks-empty", jwks_srv.uri()),
+        ),
+    )
+    .with_allowed_id_token_algorithms(vec![Algorithm::HS256]);
+    let tok_no_kid = encode(
+        &Header {
+            alg: Algorithm::HS256,
+            kid: None,
+            ..Default::default()
+        },
+        &json!({
+            "iss": jwks_srv.uri(),
+            "aud": "c",
+            "sub": "alice",
+            "nonce": "n1",
+            "exp": unix_now() + 600
+        }),
+        &EncodingKey::from_secret(b"secret"),
+    )
+    .unwrap();
+    let empty_verifier = JwksVerifier::new(reqwest::Client::new());
+    assert!(empty_verifier
+        .verify_id_token(&empty_cfg, &tok_no_kid, "n1")
+        .await
+        .is_err());
 }

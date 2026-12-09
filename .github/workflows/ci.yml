@@ -41,10 +41,11 @@ jobs:
         run: cargo doc --workspace --all-features --no-deps
       - name: Check advisories, bans, licenses, and sources
         run: cargo deny check
-      - name: Enforce 100% line coverage across all Rust crates
+      - name: Enforce 100% line & function coverage across all Rust crates
         run: >
           cargo llvm-cov --workspace --exclude dara-bdd
-          --fail-under-lines 100 --summary-only
+          --fail-under-lines 100 --fail-under-functions 100
+          --fail-under-regions 99 --summary-only
 
   python:
     name: Python SSOT (ruff, mypy, pytest 100% cov, drift check, bench)
@@ -82,10 +83,11 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
-      - name: Run Node tests and enforce 100% line & function coverage
+      - name: Run Node tests and enforce 100% line, branch & function coverage
         run: >
           node --test --experimental-test-coverage
-          --test-coverage-lines=100 --test-coverage-functions=100
+          --test-coverage-lines=100 --test-coverage-branches=100
+          --test-coverage-functions=100
           --test-coverage-exclude='packages/dara-geo-lint/test/**'
           packages/dara-geo-lint/test/*.test.mjs
       - name: Run Node microbenchmarks

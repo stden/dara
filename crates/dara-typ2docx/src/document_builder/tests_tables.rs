@@ -184,3 +184,24 @@
             "пустой подвал титульного листа должен задаваться только один раз: {xml}"
         );
     }
+
+    #[test]
+    fn hidden_grid_on_title_page_uses_single_line_spacing() {
+        let doc = Document {
+            blocks: vec![Block::Table {
+                header: crate::tables::TableHeader::Absent,
+                borders: crate::tables::TableBorders::Hidden,
+                columns: vec![crate::tables::ColSpec::Fixed(3000)],
+                rows: vec![vec![cell("Title")]],
+                caption: None,
+                label: None,
+                number: None,
+            }],
+        };
+        let bytes = build_docx(&doc).unwrap();
+        let xml = read_part(&bytes, "word/document.xml");
+        assert!(
+            xml.contains("w:line=\"240\""),
+            "expected single spacing: {xml}"
+        );
+    }
