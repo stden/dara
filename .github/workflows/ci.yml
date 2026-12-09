@@ -35,7 +35,7 @@ jobs:
       - name: Check licenses and sources
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          arguments: licenses bans sources
+          command-arguments: licenses bans sources
 
   python:
     name: Python SSOT (ruff, pytest, drift check)
