@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`dara-mcp-server`**: Stateless Streamable HTTP Model Context Protocol (MCP) JSON-RPC 2.0 server router and trait-based registry (`McpTool`, `McpResource`, `McpPrompt`, batch dispatch, `/mcp/status`, `/.well-known/mcp.json`).
+- **`dara-rate-limit`**: Bounded-memory amortized O(1) GCRA rate limiter, trusted-proxy client IP extraction, and Axum `429` ProblemDetails middleware.
+- **`dara-notify`**: Async notification delivery toolkit (`Notifier`, Telegram Bot API with HTML escaping/chunking, HMAC-SHA256 webhooks, `InMemoryNotifier`, and bounded `FanoutDispatcher` with retries).
+- **`dara-typ2docx`**: Typst-to-DOCX compiler with editable OMML equations, tables, and figures.
+
 ## [0.1.0] - 2026-12-09
 
 ### Added

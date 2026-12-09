@@ -1,0 +1,29 @@
+[package]
+name = "dara-mcp-server"
+description = "Stateless Streamable HTTP Model Context Protocol (MCP) JSON-RPC 2.0 server toolkit for Axum"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["mcp", "json-rpc", "axum", "streamable-http", "ai"]
+categories = ["web-programming::http-server", "api-bindings"]
+
+[dependencies]
+axum.workspace = true
+http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+tokio.workspace = true
+tower.workspace = true
+
+[lints]
+workspace = true

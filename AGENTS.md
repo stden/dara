@@ -25,11 +25,15 @@ Do not create competing root instruction files (`CLAUDE.md`, `GEMINI.md`, `CODEX
 | `crates/dara-config` | Rust | Typed environment variable parsing, port/bind validation (`HttpServerConfig`), `.env` loader | None (foundation crate) |
 | `crates/dara-service` | Rust | Axum HTTP bootstrap, graceful shutdown, `/health`, `/live`, `/readyz`, RFC 9457 `ProblemDetails`, panic handler, request logging, `BearerAuth` | `dara-config` |
 | `crates/dara-mcp-oauth` | Rust | Remote MCP OAuth 2.1 + PKCE `S256` + DCR + `.well-known` + `OAuthStore` (`InMemoryOAuthStore`, optional `sqlx-postgres`) + `WriteGuard` | None (or `dara-config` only) |
+| `crates/dara-mcp-server` | Rust | Stateless Streamable HTTP MCP JSON-RPC 2.0 server (`initialize`, `tools/*`, `resources/*`, `prompts/*`, batch, `/.well-known/mcp.json`) | None (composable with `dara-mcp-oauth`) |
+| `crates/dara-rate-limit` | Rust | Bounded-memory GCRA `KeyedRateLimiter` / `IpRateLimiter`, trusted-proxy IP extraction, and Axum `429` middleware | None |
+| `crates/dara-notify` | Rust | Async `Notifier` trait, Telegram Bot API, HMAC-SHA256 webhooks, `InMemoryNotifier`, and bounded `FanoutDispatcher` | None |
 | `crates/dara-oidc` | Rust | OIDC / OAuth2 login flow for Axum (Google preset + custom endpoints), state cookies, signed sessions, `CurrentUser` / `OptionalUser` | None (or `dara-config` only) |
 | `crates/dara-rag` | Rust | Markdown/text chunker, `Embedder` trait (OpenAI & Ollama), deterministic UUID v5 point IDs, idempotent Qdrant indexing & search | None |
 | `crates/dara-linear` | Rust | Typed async client for the Linear GraphQL API | None |
 | `crates/dara-gsheets` | Rust | Typed async client for the Google Sheets v4 API (service-account JWT, read, `batchUpdate`) | None |
 | `crates/dara-rules-dsl` | Rust | Deterministic JSON rules/formula DSL evaluator, test validator, and Rust / JS (ESM) / Kotlin code generator | None |
+| `crates/dara-typ2docx` | Rust | Typst-to-DOCX compiler with editable OMML equations, tables, and figures | None |
 | `crates/dara-bdd` | Rust | Cross-crate Cucumber BDD suite (features + integration steps; `publish = false`) | Workspace crates (`dev-dependencies`) |
 | `python/dara-ssot` | Python 3.11+ | `Decimal`-strict SSOT registry emitting `ssot.json`, `ssot.typ`, dependency-free SVG charts, and `--check` drift/currency linter | Standalone (`stdlib` + `uv` dev tools) |
 | `typst/dara-dsl` | Typst | Reusable Typst document macros (cards, tables, callouts) and synthetic `Acme Corp` showcase | Consumes `ssot.typ` format |
@@ -104,7 +108,7 @@ cargo test -p dara-bdd
 cargo bench --workspace --no-run
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
 cargo deny check
-cargo llvm-cov --workspace --exclude dara-bdd --fail-under-lines 100 --summary-only
+cargo llvm-cov --workspace --exclude dara-bdd --fail-under-lines 100 --fail-under-functions 100 --fail-under-regions 99 --summary-only
 
 # 2. Python SSOT lints, strict typing, 100% branch coverage, and benchmarks
 uv run --directory python/dara-ssot ruff check .
@@ -114,7 +118,7 @@ uv run --directory python/dara-ssot pytest --cov=dara_ssot --cov-branch --cov-fa
 uv run --directory python/dara-ssot python benchmarks/bench_ssot.py
 
 # 3. Node GEO/CSP/budget linter, 100% coverage, and benchmarks
-node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-functions=100 \
+node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 \
   --test-coverage-exclude='packages/dara-geo-lint/test/**' packages/dara-geo-lint/test/*.test.mjs
 node packages/dara-geo-lint/benchmarks/bench-geo-lint.mjs
 

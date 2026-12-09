@@ -9,6 +9,9 @@ Modular, composable open-source building blocks for Rust/Axum services, Remote M
 | [`dara-config`](crates/dara-config) | Rust | Typed environment variable loaders, validated `Port` & `HttpServerConfig`, and optional `.env` support |
 | [`dara-service`](crates/dara-service) | Rust | Axum HTTP bootstrap with graceful `SIGINT`/`SIGTERM` shutdown, `/health`, `/live`, extensible `/readyz`, RFC 9457 `ProblemDetails`, panic containment, request logging, and constant-time `BearerAuth` |
 | [`dara-mcp-oauth`](crates/dara-mcp-oauth) | Rust | Remote MCP OAuth 2.1 server for Axum (`/.well-known/*` RFC 8414 & RFC 9728, Dynamic Client Registration, PKCE `S256`, HTML consent, refresh rotation + replay lineage revocation, `InMemoryOAuthStore` / `sqlx-postgres`, popup CORS/COOP/CORP headers, and `WriteGuard`) |
+| [`dara-mcp-server`](crates/dara-mcp-server) | Rust | Stateless Streamable HTTP MCP JSON-RPC 2.0 server (`initialize`, `tools/*`, `resources/*`, `prompts/*`, batch dispatch, `/mcp/status`, `/.well-known/mcp.json`) |
+| [`dara-rate-limit`](crates/dara-rate-limit) | Rust | Bounded-memory GCRA rate limiter, trusted-proxy client IP extractor, `/64` IPv6 grouping, and Axum `429` ProblemDetails middleware |
+| [`dara-notify`](crates/dara-notify) | Rust | Async `Notifier` trait, Telegram Bot API (`HTML`/plain chunking), HMAC-SHA256 webhooks, `InMemoryNotifier`, and bounded `FanoutDispatcher` with retries |
 | [`dara-oidc`](crates/dara-oidc) | Rust | OIDC / OAuth 2.0 browser login module for Axum (Google preset + custom endpoints, PKCE + CSRF state cookies, JWKS verification, signed sessions, `CurrentUser` / `OptionalUser`) |
 | [`dara-rag`](crates/dara-rag) | Rust | Structural Markdown/text chunker, `OpenAiEmbedder` & `OllamaEmbedder`, deterministic UUID v5 point IDs, and idempotent Qdrant REST indexing & search |
 | [`dara-linear`](crates/dara-linear) | Rust | Typed async GraphQL client for the Linear API with `429` retry handling |
@@ -116,9 +119,9 @@ All packages enforce **100% test coverage**, Gherkin/BDD feature scenarios, stat
 ./scripts/lint.sh
 ```
 
-- **Rust**: `cargo fmt`, `cargo clippy -D warnings`, `cargo test --workspace --all-features`, Cucumber BDD (`cargo test -p dara-bdd`), Criterion benchmarks (`cargo bench --workspace --no-run`), `cargo deny check`, and `cargo llvm-cov --workspace --exclude dara-bdd --fail-under-lines 100`.
+- **Rust**: `cargo fmt`, `cargo clippy -D warnings`, `cargo test --workspace --all-features`, Cucumber BDD (`cargo test -p dara-bdd`), Criterion benchmarks (`cargo bench --workspace --no-run`), `cargo deny check`, and `cargo llvm-cov --workspace --exclude dara-bdd --fail-under-lines 100 --fail-under-functions 100 --fail-under-regions 99`.
 - **Python**: `ruff check`, `ruff format --check`, `mypy --strict`, `pytest-bdd` + `pytest --cov=dara_ssot --cov-branch --cov-fail-under=100`, and `python benchmarks/bench_ssot.py`.
-- **Node**: `eslint`, `node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-functions=100`, BDD scenario tests, and `node benchmarks/bench-geo-lint.mjs`.
+- **Node**: `eslint`, `node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100`, BDD scenario tests, and `node benchmarks/bench-geo-lint.mjs`.
 
 ## Contributing & AI Agent Guidelines
 

@@ -17,7 +17,10 @@ harness = false
 axum.workspace = true
 cucumber.workspace = true
 dara-mcp-oauth = { path = "../dara-mcp-oauth", version = "0.1.0" }
+dara-mcp-server = { path = "../dara-mcp-server", version = "0.1.0" }
+dara-notify = { path = "../dara-notify", version = "0.1.0" }
 dara-rag = { path = "../dara-rag", version = "0.1.0" }
+dara-rate-limit = { path = "../dara-rate-limit", version = "0.1.0" }
 dara-rules-dsl = { path = "../dara-rules-dsl", version = "0.1.0" }
 dara-service = { path = "../dara-service", version = "0.1.0" }
 http-body-util.workspace = true

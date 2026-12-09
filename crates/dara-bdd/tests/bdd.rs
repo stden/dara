@@ -21,7 +21,17 @@ use dara_mcp_oauth::{
     InMemoryOAuthStore, McpAuthRejection, McpOAuthConfig, McpOAuthState, McpPrincipal, Scope,
     WriteGuard, WriteGuardConfig, WriteGuardError,
 };
+use dara_mcp_server::{
+    mcp_router as mcp_server_router, BoxFuture as McpBoxFuture, McpRequestContext, McpServer,
+    McpServerError, McpServerInfo, McpTool, ToolAnnotations, ToolDefinition, ToolName, ToolResult,
+};
+use dara_notify::{
+    ChannelName, DeliveryOutcome, FanoutDispatcher, InMemoryNotifier, Notification, Severity,
+};
 use dara_rag::{chunk_markdown, ChunkConfig, DocPath, DocumentChunk};
+use dara_rate_limit::{
+    rate_limit_middleware, IpRateLimiter, ProxyTrust, RateLimitConfig, RateLimitState,
+};
 use dara_rules_dsl::{CodegenTarget, RuleSet, RuleValue};
 use dara_service::{
     constant_time_eq_str, probes_router, ApiError, AuthRealm, BearerAuth, BearerSubject,
@@ -61,6 +71,13 @@ struct DaraWorld {
     verified_count: usize,
     eval_result: Option<RuleValue>,
     generated_js: String,
+
+    mcp_srv_router: Option<Router>,
+    rate_limit_router: Option<Router>,
+    second_status: u16,
+    dispatcher: Option<FanoutDispatcher>,
+    recorded_notifiers: Vec<Arc<InMemoryNotifier>>,
+    notify_outcomes: Vec<DeliveryOutcome>,
 }
 
 async fn send_req(app: &Router, req: Request<Body>) -> (u16, Value) {
@@ -521,6 +538,152 @@ fn then_js_exports(world: &mut DaraWorld, symbol: String) {
     assert!(world
         .generated_js
         .contains(&format!("export function {symbol}(")));
+}
+
+struct BddEchoTool {
+    def: ToolDefinition,
+}
+
+impl McpTool for BddEchoTool {
+    fn definition(&self) -> &ToolDefinition {
+        &self.def
+    }
+
+    fn call<'a>(
+        &'a self,
+        _ctx: &'a McpRequestContext,
+        arguments: Value,
+    ) -> McpBoxFuture<'a, Result<ToolResult, McpServerError>> {
+        Box::pin(async move { Ok(ToolResult::json(arguments)) })
+    }
+}
+
+#[given(regex = r#"^an MCP server named "([^"]+)" with tool "([^"]+)"$"#)]
+fn given_mcp_server(world: &mut DaraWorld, server_name: String, tool_name: String) {
+    let info = McpServerInfo::try_new(&server_name, "Acme BDD MCP", "0.1.0").unwrap();
+    let tool = Arc::new(BddEchoTool {
+        def: ToolDefinition {
+            name: ToolName::try_new(&tool_name).unwrap(),
+            title: None,
+            description: "Echo arguments".to_string(),
+            input_schema: json!({ "type": "object" }),
+            output_schema: None,
+            annotations: Some(ToolAnnotations::read_only()),
+        },
+    });
+    let server = Arc::new(McpServer::builder(info).tool(tool).build().unwrap());
+    world.mcp_srv_router = Some(mcp_server_router(server));
+}
+
+#[when(
+    regex = r#"^a client posts JSON-RPC initialize and invokes "([^"]+)" with message "([^"]+)"$"#
+)]
+async fn when_mcp_call(world: &mut DaraWorld, tool_name: String, message: String) {
+    let app = world.mcp_srv_router.as_ref().unwrap();
+    let init = Request::builder()
+        .method(Method::POST)
+        .uri("/mcp")
+        .body(Body::from(
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }).to_string(),
+        ))
+        .unwrap();
+    let (init_status, _) = send_req(app, init).await;
+    assert_eq!(init_status, 200);
+
+    let call = Request::builder()
+        .method(Method::POST)
+        .uri("/mcp")
+        .body(Body::from(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": tool_name, "arguments": { "message": message } }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let (status, body) = send_req(app, call).await;
+    world.last_status = status;
+    world.last_json = body;
+}
+
+#[then(regex = r#"^the MCP HTTP response status is (\d+) and tool result contains "([^"]+)"$"#)]
+fn then_mcp_tool_ok(world: &mut DaraWorld, expected_status: u16, expected_msg: String) {
+    assert_eq!(world.last_status, expected_status);
+    assert_eq!(
+        world.last_json["result"]["structuredContent"]["message"],
+        expected_msg
+    );
+}
+
+#[given(regex = r"^a rate-limited endpoint allowing (\d+) request per (\d+) seconds$")]
+fn given_rate_limit(world: &mut DaraWorld, max_req: u32, secs: u64) {
+    let cfg = RateLimitConfig::try_new(max_req, Duration::from_secs(secs)).unwrap();
+    let state = RateLimitState::new(
+        Arc::new(IpRateLimiter::new(cfg)),
+        ProxyTrust::ForwardedHeadersOnly,
+    );
+    world.rate_limit_router = Some(
+        Router::new()
+            .route("/limited", get(|| async { Json(json!({ "ok": true })) }))
+            .layer(middleware::from_fn_with_state(state, rate_limit_middleware)),
+    );
+}
+
+#[when("the same client IP sends 2 requests in a row")]
+async fn when_two_requests(world: &mut DaraWorld) {
+    let app = world.rate_limit_router.as_ref().unwrap();
+    let r1 = Request::builder()
+        .uri("/limited")
+        .header("x-real-ip", "198.51.100.25")
+        .body(Body::empty())
+        .unwrap();
+    let (s1, _) = send_req(app, r1).await;
+    world.last_status = s1;
+
+    let r2 = Request::builder()
+        .uri("/limited")
+        .header("x-real-ip", "198.51.100.25")
+        .body(Body::empty())
+        .unwrap();
+    let (s2, _) = send_req(app, r2).await;
+    world.second_status = s2;
+}
+
+#[then("the first request succeeds with 200 and the second is rejected with 429")]
+fn then_rate_limited(world: &mut DaraWorld) {
+    assert_eq!(world.last_status, 200);
+    assert_eq!(world.second_status, 429);
+}
+
+#[given("a FanoutDispatcher with 2 in-memory channels")]
+fn given_fanout(world: &mut DaraWorld) {
+    let n1 = Arc::new(InMemoryNotifier::new(
+        ChannelName::try_new("chan-1").unwrap(),
+    ));
+    let n2 = Arc::new(InMemoryNotifier::new(
+        ChannelName::try_new("chan-2").unwrap(),
+    ));
+    world.recorded_notifiers = vec![n1.clone(), n2.clone()];
+    world.dispatcher = Some(FanoutDispatcher::new(vec![n1, n2]));
+}
+
+#[when(regex = r#"^a warning notification "([^"]+)" is dispatched across all channels$"#)]
+async fn when_dispatch_notify(world: &mut DaraWorld, subject: String) {
+    let dispatcher = world.dispatcher.as_ref().unwrap();
+    let msg = Notification::new(subject, "Alice event triggered").with_severity(Severity::Warning);
+    world.notify_outcomes = dispatcher.dispatch_all(&msg).await;
+}
+
+#[then("both channels succeed and record 1 notification")]
+fn then_notify_recorded(world: &mut DaraWorld) {
+    assert_eq!(world.notify_outcomes.len(), 2);
+    assert!(world.notify_outcomes.iter().all(|o| o.result.is_ok()));
+    assert!(world
+        .recorded_notifiers
+        .iter()
+        .all(|n| n.recorded().len() == 1));
 }
 
 #[tokio::main]

@@ -23,6 +23,9 @@ if command -v cargo-machete >/dev/null 2>&1; then
     crates/dara-config \
     crates/dara-service \
     crates/dara-mcp-oauth \
+    crates/dara-mcp-server \
+    crates/dara-rate-limit \
+    crates/dara-notify \
     crates/dara-oidc \
     crates/dara-rag \
     crates/dara-linear \

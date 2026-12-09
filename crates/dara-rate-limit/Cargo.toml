@@ -1,0 +1,28 @@
+[package]
+name = "dara-rate-limit"
+description = "Bounded-memory O(1) amortized GCRA rate limiter, trusted-proxy client IP extraction, and Axum middleware"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["rate-limit", "gcra", "axum", "middleware", "security"]
+categories = ["web-programming::http-server", "algorithms"]
+
+[dependencies]
+axum.workspace = true
+http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+tokio.workspace = true
+tower.workspace = true
+
+[lints]
+workspace = true
