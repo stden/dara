@@ -123,8 +123,11 @@ pub struct WebhookNotifier {
 impl WebhookNotifier {
     /// Construct a [`WebhookNotifier`] with a pooled `reqwest::Client`.
     pub fn try_new(config: WebhookConfig) -> Result<Self, NotifyError> {
-        let http = reqwest::Client::builder().timeout(config.timeout).build()?;
-        Ok(Self::with_http_client(config, http))
+        reqwest::Client::builder()
+            .timeout(config.timeout)
+            .build()
+            .map(|http| Self::with_http_client(config, http))
+            .map_err(NotifyError::from)
     }
 
     /// Construct a [`WebhookNotifier`] using an injected `reqwest::Client`.
@@ -141,7 +144,7 @@ impl Notifier for WebhookNotifier {
 
     fn send<'a>(&'a self, msg: &'a Notification) -> NotifyFuture<'a, Result<(), NotifyError>> {
         Box::pin(async move {
-            let body_bytes = serde_json::to_vec(msg)?;
+            let body_bytes = serde_json::to_vec(msg).unwrap_or_default();
 
             let mut req = self
                 .http

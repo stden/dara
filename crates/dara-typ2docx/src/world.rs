@@ -44,6 +44,42 @@ impl FontSlot {
     }
 }
 
+struct FontBundle {
+    book: LazyHash<FontBook>,
+    slots: Vec<FontSlot>,
+}
+
+static SHARED_LIBRARY: once_cell::sync::Lazy<Arc<LazyHash<Library>>> =
+    once_cell::sync::Lazy::new(|| Arc::new(LazyHash::new(Library::builder().build())));
+static FONTS_WITH_SYSTEM: once_cell::sync::OnceCell<Arc<FontBundle>> =
+    once_cell::sync::OnceCell::new();
+static FONTS_EMBEDDED: once_cell::sync::OnceCell<Arc<FontBundle>> =
+    once_cell::sync::OnceCell::new();
+
+fn shared_fonts_in(
+    cell: &once_cell::sync::OnceCell<Arc<FontBundle>>,
+    load_system_fonts: bool,
+    base_fonts: &mut dyn Iterator<Item = &[u8]>,
+) -> Result<Arc<FontBundle>> {
+    let bundle = cell.get_or_try_init(|| {
+        let (book, slots) = load_fonts(load_system_fonts, base_fonts)?;
+        Ok::<_, anyhow::Error>(Arc::new(FontBundle {
+            book: LazyHash::new(book),
+            slots,
+        }))
+    })?;
+    Ok(Arc::clone(bundle))
+}
+
+fn shared_fonts(load_system_fonts: bool) -> Result<Arc<FontBundle>> {
+    let cell = if load_system_fonts {
+        &FONTS_WITH_SYSTEM
+    } else {
+        &FONTS_EMBEDDED
+    };
+    shared_fonts_in(cell, load_system_fonts, &mut typst_assets::fonts())
+}
+
 /// Кэш содержимого файлов и исходников. Чтобы `source(id)` и `file(id)`
 /// возвращали стабильные ссылки (Source хранит `FileId` внутри себя и
 /// кэшируется typst'ом по указателю), мы держим их в Arc.
@@ -56,9 +92,8 @@ struct FileCache {
 pub struct ProjectWorld {
     project_root: PathBuf,
     main_id: FileId,
-    library: LazyHash<Library>,
-    book: LazyHash<FontBook>,
-    fonts: Vec<FontSlot>,
+    library: Arc<LazyHash<Library>>,
+    fonts: Arc<FontBundle>,
     cache: Mutex<FileCache>,
     /// Все bibitem-записи, найденные в исходниках при первом чтении
     /// каждого файла. Сохраняем в порядке появления при `source(id)`,
@@ -91,15 +126,29 @@ impl ProjectWorld {
         entry: &Path,
         options: WorldOptions,
     ) -> Result<Self> {
-        Self::new_with_fonts(project_root, entry, options, &mut typst_assets::fonts())
+        shared_fonts(options.load_system_fonts)
+            .map(|fonts| Self::from_parts(project_root, entry, fonts))
     }
 
+    #[cfg(test)]
     fn new_with_fonts(
         project_root: &Path,
         entry: &Path,
         options: WorldOptions,
         base_fonts: &mut dyn Iterator<Item = &[u8]>,
     ) -> Result<Self> {
+        let (book, slots) = load_fonts(options.load_system_fonts, base_fonts)?;
+        Ok(Self::from_parts(
+            project_root,
+            entry,
+            Arc::new(FontBundle {
+                book: LazyHash::new(book),
+                slots,
+            }),
+        ))
+    }
+
+    fn from_parts(project_root: &Path, entry: &Path, fonts: Arc<FontBundle>) -> Self {
         let project_root = project_root.to_path_buf();
 
         // Относительный путь от project_root к entry — это VirtualPath.
@@ -110,18 +159,15 @@ impl ProjectWorld {
         let vp = VirtualPath::new(rel);
         let main_id = FileId::new(None, vp);
 
-        let (book, fonts) = load_fonts(options.load_system_fonts, base_fonts)?;
-
-        Ok(Self {
+        Self {
             project_root,
             main_id,
-            library: LazyHash::new(Library::builder().build()),
-            book: LazyHash::new(book),
+            library: Arc::clone(&SHARED_LIBRARY),
             fonts,
             cache: Mutex::new(FileCache::default()),
             bibitems: Mutex::new(Vec::new()),
             bibitem_keys: Mutex::new(std::collections::HashSet::new()),
-        })
+        }
     }
 
     /// Возвращает все bibitem-записи (`#bibitem("k", [body])`), извлечённые
@@ -161,7 +207,7 @@ impl World for ProjectWorld {
     }
 
     fn book(&self) -> &LazyHash<FontBook> {
-        &self.book
+        &self.fonts.book
     }
 
     fn main(&self) -> FileId {
@@ -199,7 +245,7 @@ impl World for ProjectWorld {
     }
 
     fn font(&self, index: usize) -> Option<Font> {
-        self.fonts.get(index)?.get()
+        self.fonts.slots.get(index)?.get()
     }
 
     fn today(&self, offset: Option<i64>) -> Option<Datetime> {
@@ -276,7 +322,7 @@ fn load_fonts_from(
     let mut slots: Vec<FontSlot> = Vec::new();
 
     for bytes in base_fonts {
-        add_font_family(&mut book, &mut slots, Arc::new(bytes.to_vec()));
+        add_font_family(&mut book, &mut slots, bytes.to_vec());
     }
     for dir in font_dirs {
         collect_fonts_from_dir(dir, &mut book, &mut slots);
@@ -326,15 +372,15 @@ fn collect_fonts_from_dir(dir: &Path, book: &mut FontBook, slots: &mut Vec<FontS
             continue;
         }
         if let Ok(bytes) = fs::read(&path) {
-            add_font_family(book, slots, Arc::new(bytes));
+            add_font_family(book, slots, bytes);
         }
     }
 }
 
-fn add_font_family(book: &mut FontBook, slots: &mut Vec<FontSlot>, data: Arc<Vec<u8>>) {
+fn add_font_family(book: &mut FontBook, slots: &mut Vec<FontSlot>, data: Vec<u8>) {
     // TTC-коллекции могут содержать несколько шрифтов; пробуем индексы 0..N
     // до первой неудачи.
-    let bytes = Bytes::new((*data).clone());
+    let bytes = Bytes::new(data);
     for index in 0.. {
         let Some(font) = Font::new(bytes.clone(), index) else {
             break;
@@ -439,6 +485,14 @@ mod tests {
         };
         assert!(slot.get().is_some());
 
+        assert!(
+            shared_fonts_in(
+                &once_cell::sync::OnceCell::new(),
+                false,
+                &mut std::iter::empty(),
+            )
+            .is_err()
+        );
         // Exercise load_fonts_from and ProjectWorld::new_with_fonts on empty and custom font dirs.
         assert!(
             ProjectWorld::new_with_fonts(
@@ -450,6 +504,17 @@ mod tests {
                 &mut std::iter::empty(),
             )
             .is_err()
+        );
+        assert!(
+            ProjectWorld::new_with_fonts(
+                tmp.path(),
+                &entry,
+                WorldOptions {
+                    load_system_fonts: false,
+                },
+                &mut std::iter::once(sample_font.as_slice()),
+            )
+            .is_ok()
         );
         assert!(load_fonts_from(&mut std::iter::empty(), &[]).is_err());
         let font_dir = tmp.path().join("fonts/nested");

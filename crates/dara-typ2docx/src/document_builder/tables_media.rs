@@ -232,8 +232,8 @@ fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
         return None;
     }
 
-    let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
-    let height = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+    let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
     if width == 0 || height == 0 {
         return None;
     }

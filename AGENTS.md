@@ -91,7 +91,7 @@ Keep crates orthogonal and narrow. Higher-level or sibling integration crates (`
 - All unit and integration tests must run offline and deterministically without external network access:
   - Axum routes/middleware: test in-process via `tower::ServiceExt::oneshot`.
   - HTTP clients (`dara-oidc`, `dara-rag`, `dara-linear`, `dara-gsheets`): test against local `wiremock` servers.
-  - Persistence (`dara-mcp-oauth`): test full state transitions against `InMemoryOAuthStore` (and keep `sqlx-postgres` unit-tested for SQL schema/query construction without requiring a live database daemon during default `cargo test`).
+  - Persistence (`dara-mcp-oauth`): test full state transitions against `InMemoryOAuthStore`, and test `PostgresOAuthStore` (`sqlx-postgres` feature) against an isolated PostgreSQL schema (`TEST_DATABASE_URL`) or ephemeral local cluster.
 
 ---
 
@@ -108,18 +108,18 @@ cargo test -p dara-bdd
 cargo bench --workspace --no-run
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
 cargo deny check
-cargo llvm-cov --workspace --exclude dara-bdd --fail-under-lines 100 --fail-under-functions 100 --fail-under-regions 99 --summary-only
+cargo llvm-cov --workspace --all-features --exclude dara-bdd --fail-under-lines 100 --fail-under-functions 100 --fail-under-regions 100 --summary-only
 
 # 2. Python SSOT lints, strict typing, 100% branch coverage, and benchmarks
 uv run --directory python/dara-ssot ruff check .
 uv run --directory python/dara-ssot ruff format --check .
 uv run --directory python/dara-ssot mypy --strict src tests
-uv run --directory python/dara-ssot pytest --cov=dara_ssot --cov-branch --cov-fail-under=100
+uv run --directory python/dara-ssot pytest --cov=dara_ssot --cov-branch --cov-report=term-missing --cov-fail-under=100
 uv run --directory python/dara-ssot python benchmarks/bench_ssot.py
 
 # 3. Node GEO/CSP/budget linter, 100% coverage, and benchmarks
 node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 \
-  --test-coverage-exclude='packages/dara-geo-lint/test/**' packages/dara-geo-lint/test/*.test.mjs
+  --test-coverage-include='packages/dara-geo-lint/{src,bin}/**/*.mjs' packages/dara-geo-lint/test/*.test.mjs
 node packages/dara-geo-lint/benchmarks/bench-geo-lint.mjs
 
 # 4. Workflow/shell/YAML/Typst linters & security checks

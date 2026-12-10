@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::time::Duration;
+
 use dara_linear::{
     CommentId, IssueCreateInput, IssueFilter, IssueId, IssuePriority, LinearApiKey, LinearClient,
     LinearError, StateId, TeamId, UserId, WorkflowStateKind,
@@ -25,7 +27,9 @@ async fn linear_client_queries_mutates_and_retries_rate_limits() {
     let server = MockServer::start().await;
     let endpoint = format!("{}/graphql", server.uri());
     let key = LinearApiKey::try_new("lin_api_test_0001").unwrap();
-    let client = LinearClient::with_endpoint(key, endpoint).unwrap();
+    let client = LinearClient::with_endpoint(key, endpoint)
+        .unwrap()
+        .with_retry_delay(Duration::ZERO);
 
     // First request returns 429, second returns 200
     Mock::given(method("POST"))
@@ -241,7 +245,8 @@ async fn linear_client_queries_mutates_and_retries_rate_limits() {
         LinearApiKey::try_new("lin_api_test_0002").unwrap(),
         format!("{}/graphql", err_srv.uri()),
     )
-    .unwrap();
+    .unwrap()
+    .with_retry_delay(Duration::ZERO);
 
     Mock::given(method("POST"))
         .and(path("/graphql"))

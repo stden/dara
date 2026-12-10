@@ -72,7 +72,7 @@ pub fn compile_project(world: &dyn World) -> Result<CompiledProject> {
         route.track(),
         &main_source,
     )
-    .map_err(|errors| format_errors("typst-eval", errors))?;
+    .map_err(|errors| format_errors("typst-eval", &errors))?;
 
     let content = module.content();
     debug!("получено Content из typst-eval");
@@ -93,7 +93,7 @@ pub fn compile_project(world: &dyn World) -> Result<CompiledProject> {
     match output {
         Ok(paged) => layout = Some(extract_layout_info(&paged)),
         Err(errors) => {
-            let msg = format_errors("typst-compile", errors);
+            let msg = format_errors("typst-compile", &errors);
             log::warn!("typst::compile не сформировал PagedDocument: {msg}");
         }
     }
@@ -144,12 +144,9 @@ fn log_layout_debug(map: &HashMap<String, u32>, enabled: bool) {
 }
 
 /// Форматирование ошибок Typst в единое сообщение anyhow.
-fn format_errors<I>(phase: &str, errors: I) -> anyhow::Error
-where
-    I: IntoIterator<Item = SourceDiagnostic>,
-{
+fn format_errors(phase: &str, errors: &[SourceDiagnostic]) -> anyhow::Error {
     let mut out = format!("{}: ошибки Typst:\n", phase);
-    for (i, d) in errors.into_iter().enumerate() {
+    for (i, d) in errors.iter().enumerate() {
         out.push_str(&format!("  {}. {}\n", i + 1, d.message));
         for h in &d.hints {
             out.push_str(&format!("     подсказка: {h}\n"));
@@ -259,7 +256,7 @@ mod tests {
 
         let diag = SourceDiagnostic::error(typst::syntax::Span::detached(), "test error")
             .with_hint("try checking syntax");
-        let formatted = format_errors("phase", [diag.clone()]).to_string();
+        let formatted = format_errors("phase", std::slice::from_ref(&diag)).to_string();
         assert!(formatted.contains("try checking syntax"));
         assert_eq!(format_diag(&diag), "test error");
 

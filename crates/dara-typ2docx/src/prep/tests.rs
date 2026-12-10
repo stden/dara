@@ -113,6 +113,7 @@ mod tests {
             "/* unclosed block comment",
             r#"#bibitem("no_body")"#,
             r#"#bibitem("unclosed_body", [missing close"#,
+            r#"#bibitem("unclosed_body", [missing close)"#,
         ];
         for case in cases {
             let _ = preprocess(case);

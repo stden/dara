@@ -11,7 +11,7 @@ fn runs_from_inline(content: &Content) -> Vec<Run> {
 /// 14 pt — канонический кегль тела ВКР; его задаёт стиль `Normal`, поэтому
 /// 14 pt трактуем как «наследовать» (`None`) и не засоряем документ
 /// инлайновыми `<w:sz>` на каждом run-е (важно для документного
-/// `#set text(size: 14pt)` в `VKR.typ`).
+/// `#set text(size: 14pt)` в `main.typ`).
 fn explicit_text_size(styles: &Styles) -> Option<u32> {
     if !styles.has(TextElem::size) {
         return None;

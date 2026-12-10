@@ -15,11 +15,14 @@ use url::Url;
 use crate::{
     config::{OidcConfig, OidcError},
     cookies::{
-        build_cookie_header, ct_eq, pkce_s256_challenge, random_token, read_cookie, SessionManager,
+        build_cookie_header, ct_eq, pkce_s256_challenge, random_token_with, read_cookie,
+        SessionManager,
     },
     extractors::CurrentUser,
     jwks::JwksVerifier,
 };
+
+type RngFillFn = Arc<dyn Fn(&mut [u8]) -> Result<(), String> + Send + Sync>;
 
 /// Shared Axum state for [`oidc_router`] and [`crate::oidc_session_middleware`].
 pub struct OidcState {
@@ -27,22 +30,37 @@ pub struct OidcState {
     pub sessions: SessionManager,
     pub jwks: JwksVerifier,
     pub http: reqwest::Client,
+    rng: RngFillFn,
 }
 
 impl OidcState {
     /// Validate `config` and construct an [`OidcState`].
     pub fn try_new(config: OidcConfig) -> Result<Self, OidcError> {
         let sessions = SessionManager::try_new(&config.session_secret)?;
-        let http = reqwest::Client::builder()
+        reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
-            .build()?;
-        let jwks = JwksVerifier::new(http.clone());
-        Ok(Self {
-            config,
-            sessions,
-            jwks,
-            http,
-        })
+            .build()
+            .map(|http| {
+                let jwks = JwksVerifier::new(http.clone());
+                Self {
+                    config,
+                    sessions,
+                    jwks,
+                    http,
+                    rng: Arc::new(|buf| getrandom::getrandom(buf).map_err(|e| e.to_string())),
+                }
+            })
+            .map_err(OidcError::from)
+    }
+
+    /// Override the random byte source used for CSRF `state`, `nonce`, and PKCE verifiers.
+    #[must_use]
+    pub fn with_rng<F>(mut self, rng: F) -> Self
+    where
+        F: Fn(&mut [u8]) -> Result<(), String> + Send + Sync + 'static,
+    {
+        self.rng = Arc::new(rng);
+        self
     }
 }
 
@@ -57,17 +75,10 @@ pub fn oidc_router<S>(state: Arc<OidcState>) -> Router<S> {
 }
 
 async fn login_start(State(state): State<Arc<OidcState>>) -> Result<Response, OidcError> {
-    let csrf_state = random_token()?;
-    let nonce = random_token()?;
-    let pkce_verifier = random_token()?;
+    let csrf_state = random_token_with(|buf| (state.rng)(buf))?;
+    let nonce = random_token_with(|buf| (state.rng)(buf))?;
+    let pkce_verifier = random_token_with(|buf| (state.rng)(buf))?;
     let challenge = pkce_s256_challenge(&pkce_verifier);
-
-    let attempt_jwt = state.sessions.sign_attempt(
-        &csrf_state,
-        &nonce,
-        &pkce_verifier,
-        state.config.state_ttl_secs,
-    )?;
 
     let mut auth_url = Url::parse(&state.config.endpoints.authorization_url)
         .map_err(|e| OidcError::InvalidUrl(e.to_string()))?;
@@ -82,17 +93,28 @@ async fn login_start(State(state): State<Arc<OidcState>>) -> Result<Response, Oi
         .append_pair("code_challenge", &challenge)
         .append_pair("code_challenge_method", "S256");
 
-    let cookie = build_cookie_header(
-        &state.config,
-        &state.config.state_cookie_name,
-        &attempt_jwt,
-        state.config.state_ttl_secs,
-        "/",
-    )?;
-
-    let mut res = Redirect::to(auth_url.as_str()).into_response();
-    res.headers_mut().append(header::SET_COOKIE, cookie);
-    Ok(res)
+    state
+        .sessions
+        .sign_attempt(
+            &csrf_state,
+            &nonce,
+            &pkce_verifier,
+            state.config.state_ttl_secs,
+        )
+        .and_then(|attempt_jwt| {
+            build_cookie_header(
+                &state.config,
+                &state.config.state_cookie_name,
+                &attempt_jwt,
+                state.config.state_ttl_secs,
+                "/",
+            )
+        })
+        .map(|cookie| {
+            let mut res = Redirect::to(auth_url.as_str()).into_response();
+            res.headers_mut().append(header::SET_COOKIE, cookie);
+            res
+        })
 }
 
 #[derive(Debug, Deserialize)]
@@ -145,25 +167,27 @@ async fn login_callback(
         .jwks
         .verify_id_token(&state.config, &token_resp.id_token, &attempt.nonce)
         .await?;
-    let session_jwt = state
+    state
         .sessions
-        .issue_session(&user, state.config.session_ttl_secs)?;
-
-    let session_cookie = build_cookie_header(
-        &state.config,
-        &state.config.session_cookie_name,
-        &session_jwt,
-        state.config.session_ttl_secs,
-        "/",
-    )?;
-    let clear_state_cookie =
-        build_cookie_header(&state.config, &state.config.state_cookie_name, "", 0, "/")?;
-
-    let mut res = Redirect::to(&state.config.post_login_redirect).into_response();
-    res.headers_mut().append(header::SET_COOKIE, session_cookie);
-    res.headers_mut()
-        .append(header::SET_COOKIE, clear_state_cookie);
-    Ok(res)
+        .issue_session(&user, state.config.session_ttl_secs)
+        .and_then(|session_jwt| {
+            let session_cookie = build_cookie_header(
+                &state.config,
+                &state.config.session_cookie_name,
+                &session_jwt,
+                state.config.session_ttl_secs,
+                "/",
+            )?;
+            build_cookie_header(&state.config, &state.config.state_cookie_name, "", 0, "/").map(
+                |clear_state_cookie| {
+                    let mut res = Redirect::to(&state.config.post_login_redirect).into_response();
+                    res.headers_mut().append(header::SET_COOKIE, session_cookie);
+                    res.headers_mut()
+                        .append(header::SET_COOKIE, clear_state_cookie);
+                    res
+                },
+            )
+        })
 }
 
 async fn logout_post(State(state): State<Arc<OidcState>>) -> Result<Response, OidcError> {

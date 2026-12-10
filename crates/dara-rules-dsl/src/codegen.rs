@@ -54,6 +54,7 @@ pub fn generate_rust(ruleset: &RuleSet) -> Result<String, RulesError> {
     }
 
     for rule in &ruleset.rules {
+        let body = emit_rust_expr(&rule.expression)?;
         let ret_ty = rust_type(infer_expr_type(
             &rule.expression,
             &rule.inputs,
@@ -64,7 +65,6 @@ pub fn generate_rust(ruleset: &RuleSet) -> Result<String, RulesError> {
             .iter()
             .map(|(name, spec)| format!("{name}: {}", rust_param_type(spec.value_type)))
             .collect();
-        let body = emit_rust_expr(&rule.expression)?;
         out.push_str(&format!(
             "\npub fn {}({}) -> {ret_ty} {{\n    {body}\n}}\n",
             rule.id,
@@ -248,6 +248,7 @@ pub fn generate_kotlin(ruleset: &RuleSet, package_name: &str) -> Result<String, 
 
     for rule in &ruleset.rules {
         let fn_name = to_camel_case(rule.id.as_str());
+        let body = emit_kotlin_expr(&rule.expression)?;
         let ret_ty = kotlin_type(infer_expr_type(
             &rule.expression,
             &rule.inputs,
@@ -264,7 +265,6 @@ pub fn generate_kotlin(ruleset: &RuleSet, package_name: &str) -> Result<String, 
                 )
             })
             .collect();
-        let body = emit_kotlin_expr(&rule.expression)?;
         out.push_str(&format!(
             "    fun {fn_name}({}): {ret_ty} = {body}\n\n",
             params.join(", ")
@@ -340,6 +340,10 @@ mod tests {
 
     #[test]
     fn emit_rust_and_kotlin_propagate_nested_unknown_op_errors() {
+        use crate::model::RuleId;
+        use std::collections::BTreeMap;
+
+        assert_eq!(to_pascal_case(""), "");
         let nested_bogus = Expr::TableLookup {
             op: "lookup_tier".to_string(),
             table: TableName::from("discounts"),
@@ -354,6 +358,39 @@ mod tests {
             }],
         };
         assert!(emit_rust_expr(&nested_bogus).is_err());
+        assert!(emit_js_expr(&nested_bogus).is_err());
         assert!(emit_kotlin_expr(&nested_bogus).is_err());
+
+        let bogus_rs = RuleSet {
+            dsl_version: 1,
+            id: "acme".into(),
+            tables: BTreeMap::new(),
+            rules: vec![RuleDef {
+                id: RuleId::from("bad_op"),
+                description: None,
+                inputs: BTreeMap::new(),
+                expression: nested_bogus,
+                examples: Vec::new(),
+            }],
+        };
+        assert!(generate_rust(&bogus_rs).is_err());
+        assert!(generate_kotlin(&bogus_rs, "com.example.rules").is_err());
+
+        let unknown_var_rs = RuleSet {
+            dsl_version: 1,
+            id: "acme".into(),
+            tables: BTreeMap::new(),
+            rules: vec![RuleDef {
+                id: RuleId::from("bad_var"),
+                description: None,
+                inputs: BTreeMap::new(),
+                expression: Expr::Variable {
+                    var: VarName::from("missing"),
+                },
+                examples: Vec::new(),
+            }],
+        };
+        assert!(generate_rust(&unknown_var_rs).is_err());
+        assert!(generate_kotlin(&unknown_var_rs, "com.example.rules").is_err());
     }
 }

@@ -28,8 +28,7 @@ impl ApiKey {
             ));
         }
         let header = parse_header_val(trimmed)?;
-        let bearer = parse_header_val(&format!("Bearer {trimmed}"))?;
-        Ok(Self {
+        parse_header_val(&format!("Bearer {trimmed}")).map(|bearer| Self {
             raw: trimmed.to_string(),
             header,
             bearer,
@@ -112,20 +111,30 @@ impl OpenAiEmbedder {
         api_key: Option<&str>,
         model: impl Into<String>,
     ) -> Result<Self, RagError> {
+        Self::try_new_inner(base_url.into(), api_key, model.into())
+    }
+
+    fn try_new_inner(
+        base_url: String,
+        api_key: Option<&str>,
+        model: String,
+    ) -> Result<Self, RagError> {
         let mut headers = HeaderMap::new();
         if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
             let validated = ApiKey::try_new(key)?;
             headers.insert(AUTHORIZATION, validated.bearer_header_value());
         }
-        let http = reqwest::Client::builder()
+        let normalized_base = base_url.trim_end_matches('/').to_string();
+        reqwest::Client::builder()
             .default_headers(headers)
             .timeout(Duration::from_secs(60))
-            .build()?;
-        Ok(Self {
-            http,
-            base_url: base_url.into().trim_end_matches('/').to_string(),
-            model: model.into(),
-        })
+            .build()
+            .map(|http| Self {
+                http,
+                base_url: normalized_base,
+                model,
+            })
+            .map_err(RagError::from)
     }
 }
 
@@ -198,14 +207,20 @@ impl OllamaEmbedder {
         base_url: impl Into<String>,
         model: impl Into<String>,
     ) -> Result<Self, RagError> {
-        let http = reqwest::Client::builder()
+        Self::try_new_inner(base_url.into(), model.into())
+    }
+
+    fn try_new_inner(base_url: String, model: String) -> Result<Self, RagError> {
+        let normalized_base = base_url.trim_end_matches('/').to_string();
+        reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
-            .build()?;
-        Ok(Self {
-            http,
-            base_url: base_url.into().trim_end_matches('/').to_string(),
-            model: model.into(),
-        })
+            .build()
+            .map(|http| Self {
+                http,
+                base_url: normalized_base,
+                model,
+            })
+            .map_err(RagError::from)
     }
 }
 

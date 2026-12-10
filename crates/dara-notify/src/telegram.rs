@@ -105,8 +105,7 @@ impl TelegramConfig {
                 "at least one Telegram chat_id is required".to_string(),
             ));
         }
-        let api_base = parse_api_url(DEFAULT_TELEGRAM_API_BASE)?;
-        Ok(Self {
+        parse_api_url(DEFAULT_TELEGRAM_API_BASE).map(|api_base| Self {
             channel,
             bot_token,
             chat_ids,
@@ -149,8 +148,11 @@ pub struct TelegramNotifier {
 impl TelegramNotifier {
     /// Construct a [`TelegramNotifier`] with a pooled `reqwest::Client`.
     pub fn try_new(config: TelegramConfig) -> Result<Self, NotifyError> {
-        let http = reqwest::Client::builder().timeout(config.timeout).build()?;
-        Ok(Self::with_http_client(config, http))
+        reqwest::Client::builder()
+            .timeout(config.timeout)
+            .build()
+            .map(|http| Self::with_http_client(config, http))
+            .map_err(NotifyError::from)
     }
 
     /// Construct a [`TelegramNotifier`] using an injected `reqwest::Client`.

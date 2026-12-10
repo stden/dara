@@ -15,18 +15,26 @@ harness = false
 
 [dev-dependencies]
 axum.workspace = true
+base64.workspace = true
 cucumber.workspace = true
+dara-config = { path = "../dara-config", version = "0.1.0" }
 dara-mcp-oauth = { path = "../dara-mcp-oauth", version = "0.1.0" }
 dara-mcp-server = { path = "../dara-mcp-server", version = "0.1.0" }
 dara-notify = { path = "../dara-notify", version = "0.1.0" }
+dara-oidc = { path = "../dara-oidc", version = "0.1.0" }
 dara-rag = { path = "../dara-rag", version = "0.1.0" }
 dara-rate-limit = { path = "../dara-rate-limit", version = "0.1.0" }
 dara-rules-dsl = { path = "../dara-rules-dsl", version = "0.1.0" }
 dara-service = { path = "../dara-service", version = "0.1.0" }
+getrandom.workspace = true
 http-body-util.workspace = true
+jsonwebtoken.workspace = true
+reqwest.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tower.workspace = true
+url.workspace = true
+wiremock.workspace = true
 
 [lints]
 workspace = true

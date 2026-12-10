@@ -4,7 +4,7 @@ use std::{fmt, net::SocketAddr, num::NonZeroU16, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::env::{env_lookup, optional_var_from, port_from, ConfigError};
+use crate::env::{env_lookup, optional_var_dyn, port_dyn, ConfigError, LookupFn};
 
 /// Validated non-empty bind interface address or hostname (for example `"0.0.0.0"`, `"::1"`, or `"api.example.test"`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -164,18 +164,22 @@ impl HttpServerConfig {
     where
         F: FnMut(&str) -> Result<Option<String>, ConfigError>,
     {
-        if let Some(value) = optional_var_from("SERVER_ADDR", &mut get)? {
+        Self::from_provider_dyn(&mut get)
+    }
+
+    fn from_provider_dyn(get: &mut LookupFn<'_>) -> Result<Self, ConfigError> {
+        if let Some(value) = optional_var_dyn("SERVER_ADDR", get)? {
             return Self::parse_address("SERVER_ADDR", value);
         }
-        if let Some(value) = optional_var_from("LISTEN_ADDR", &mut get)? {
+        if let Some(value) = optional_var_dyn("LISTEN_ADDR", get)? {
             return Self::parse_address("LISTEN_ADDR", value);
         }
 
-        let host = match optional_var_from("HOST", &mut get)? {
+        let host = match optional_var_dyn("HOST", get)? {
             Some(raw) => BindHost::try_new(&raw)?,
             None => BindHost::default(),
         };
-        let port = port_from("PORT", Port::DEFAULT.get(), &mut get)?;
+        let port = port_dyn("PORT", Port::DEFAULT.get(), get)?;
         Ok(Self { host, port })
     }
 
@@ -195,7 +199,7 @@ impl HttpServerConfig {
                 key: key.to_string(),
                 value: value.clone(),
             })?;
-            let host = BindHost::try_new(&addr.ip().to_string())?;
+            let host = BindHost(addr.ip().to_string());
             return Ok(Self::new(host, port));
         }
 

@@ -17,6 +17,34 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 const DEFAULT_MAX_BATCH_SIZE: usize = 32;
 
+enum Method<'a> {
+    Initialize,
+    Ping,
+    ListTools,
+    CallTool,
+    ListResources,
+    ReadResource,
+    ListPrompts,
+    GetPrompt,
+    Unknown(&'a str),
+}
+
+impl<'a> From<&'a str> for Method<'a> {
+    fn from(name: &'a str) -> Self {
+        match name {
+            "initialize" => Self::Initialize,
+            "ping" => Self::Ping,
+            "tools/list" => Self::ListTools,
+            "tools/call" => Self::CallTool,
+            "resources/list" => Self::ListResources,
+            "resources/read" => Self::ReadResource,
+            "prompts/list" => Self::ListPrompts,
+            "prompts/get" => Self::GetPrompt,
+            other => Self::Unknown(other),
+        }
+    }
+}
+
 /// HTTP context extracted from the incoming MCP request.
 #[derive(Debug, Clone)]
 pub struct McpRequestContext {
@@ -291,38 +319,37 @@ impl McpServer {
             .cloned()
             .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
 
-        if method == "initialize" {
-            let negotiated = McpProtocolVersion::negotiate(
-                params.get("protocolVersion").and_then(Value::as_str),
-            );
-            *out_protocol = negotiated;
-            if out_session_id.is_none() {
-                *out_session_id = Some(Uuid::new_v4().to_string());
+        let payload = match Method::from(method) {
+            Method::Initialize => {
+                let negotiated = McpProtocolVersion::negotiate(
+                    params.get("protocolVersion").and_then(Value::as_str),
+                );
+                *out_protocol = negotiated;
+                if out_session_id.is_none() {
+                    *out_session_id = Some(Uuid::new_v4().to_string());
+                }
+                jsonrpc_ok(id, self.initialize_payload(negotiated))
             }
-            return Some(jsonrpc_ok(id, self.initialize_payload(negotiated)));
-        }
-
-        let payload = match method {
-            "ping" => jsonrpc_ok(id, json!({})),
-            "tools/list" => {
+            Method::Ping => jsonrpc_ok(id, json!({})),
+            Method::ListTools => {
                 let defs: Vec<&ToolDefinition> =
                     self.tools.values().map(|t| t.definition()).collect();
                 jsonrpc_ok(id, json!({ "tools": defs }))
             }
-            "tools/call" => self.handle_tool_call(ctx, id, &params).await,
-            "resources/list" => {
+            Method::CallTool => self.handle_tool_call(ctx, id, &params).await,
+            Method::ListResources => {
                 let defs: Vec<&ResourceDefinition> =
                     self.resources.values().map(|r| r.definition()).collect();
                 jsonrpc_ok(id, json!({ "resources": defs }))
             }
-            "resources/read" => self.handle_resource_read(ctx, id, &params).await,
-            "prompts/list" => {
+            Method::ReadResource => self.handle_resource_read(ctx, id, &params).await,
+            Method::ListPrompts => {
                 let defs: Vec<&PromptDefinition> =
                     self.prompts.values().map(|p| p.definition()).collect();
                 jsonrpc_ok(id, json!({ "prompts": defs }))
             }
-            "prompts/get" => self.handle_prompt_get(ctx, id, &params).await,
-            unknown => jsonrpc_err(
+            Method::GetPrompt => self.handle_prompt_get(ctx, id, &params).await,
+            Method::Unknown(unknown) => jsonrpc_err(
                 id,
                 JsonRpcErrorCode::MethodNotFound,
                 &format!("Method not found: {unknown}"),

@@ -28,6 +28,7 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 criterion.workspace = true
 http-body-util.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
 
 [[bench]]

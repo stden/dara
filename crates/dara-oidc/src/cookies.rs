@@ -31,8 +31,9 @@ where
     E: std::fmt::Display,
 {
     let mut bytes = [0u8; 32];
-    fill(&mut bytes).map_err(|e| OidcError::Rng(e.to_string()))?;
-    Ok(URL_SAFE_NO_PAD.encode(bytes))
+    fill(&mut bytes)
+        .map(|()| URL_SAFE_NO_PAD.encode(bytes))
+        .map_err(|e| OidcError::Rng(e.to_string()))
 }
 
 /// Compute RFC 7636 `S256` challenge from `verifier`.
@@ -106,11 +107,7 @@ impl SessionManager {
             iat: now,
             exp: now.saturating_add(ttl_secs),
         };
-        Ok(encode(
-            &Header::new(Algorithm::HS256),
-            &claims,
-            &self.encoding_key,
-        )?)
+        encode(&Header::new(Algorithm::HS256), &claims, &self.encoding_key).map_err(OidcError::from)
     }
 
     pub(crate) fn verify_attempt(&self, token: &str) -> Result<AttemptClaims, OidcError> {
@@ -133,11 +130,7 @@ impl SessionManager {
             iat: now,
             exp: now.saturating_add(ttl_secs),
         };
-        Ok(encode(
-            &Header::new(Algorithm::HS256),
-            &claims,
-            &self.encoding_key,
-        )?)
+        encode(&Header::new(Algorithm::HS256), &claims, &self.encoding_key).map_err(OidcError::from)
     }
 
     /// Verify a signed session JWT and return the authenticated [`OidcUser`].

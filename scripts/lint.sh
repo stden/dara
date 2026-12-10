@@ -4,16 +4,23 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+BASE_TARGET_DIR="$(cargo metadata --no-deps --format-version 1 | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
+case "$BASE_TARGET_DIR" in
+  ""|"$ROOT_DIR"/*|*/dara) ;;
+  *) export CARGO_TARGET_DIR="$BASE_TARGET_DIR/dara" ;;
+esac
+
 echo "==> 1. Rust format, clippy, tests, BDD, benches, doc, deny, machete, 100% coverage"
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-features
+cargo llvm-cov --workspace --all-features --exclude dara-bdd \
+  --fail-under-lines 100 --fail-under-functions 100 \
+  --fail-under-regions 100 --summary-only
+cargo test -p dara-mcp-oauth --all-features --test oauth_tests
 cargo test -p dara-bdd
+cargo test --workspace --all-features --doc
 cargo bench --workspace --no-run
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
-cargo llvm-cov --workspace --exclude dara-bdd \
-  --fail-under-lines 100 --fail-under-functions 100 \
-  --fail-under-regions 99 --summary-only
 
 if command -v cargo-deny >/dev/null 2>&1; then
   cargo deny check
@@ -38,7 +45,7 @@ echo "==> 2. Python SSOT (ruff, mypy --strict, pytest 100% branch cov, drift che
 uv run --directory python/dara-ssot ruff check .
 uv run --directory python/dara-ssot ruff format --check .
 uv run --directory python/dara-ssot mypy --strict src tests
-uv run --directory python/dara-ssot pytest --cov=dara_ssot --cov-branch --cov-fail-under=100 -v
+uv run --directory python/dara-ssot pytest --cov=dara_ssot --cov-branch --cov-report=term-missing --cov-fail-under=100 -v
 uv run --directory python/dara-ssot python benchmarks/bench_ssot.py
 uv run --directory python/dara-ssot dara-ssot \
   --registry examples/acme_registry.py \
@@ -50,6 +57,7 @@ echo "==> 3. Node GEO & CSP Linter (eslint, 100% coverage, bench)"
 if command -v eslint >/dev/null 2>&1; then
   eslint --config packages/dara-geo-lint/eslint.config.mjs \
     packages/dara-geo-lint/src \
+    packages/dara-geo-lint/bin \
     packages/dara-geo-lint/test \
     packages/dara-geo-lint/benchmarks
 fi
@@ -58,7 +66,7 @@ node --test \
   --test-coverage-lines=100 \
   --test-coverage-branches=100 \
   --test-coverage-functions=100 \
-  --test-coverage-exclude='packages/dara-geo-lint/test/**' \
+  --test-coverage-include='packages/dara-geo-lint/{src,bin}/**/*.mjs' \
   packages/dara-geo-lint/test/*.test.mjs
 node packages/dara-geo-lint/benchmarks/bench-geo-lint.mjs
 
@@ -83,7 +91,7 @@ if command -v gitleaks >/dev/null 2>&1; then
   gitleaks detect --source . -v
 fi
 if [ -f "$HOME/.config/dara-denylist.txt" ]; then
-  if rg -n -i --hidden --glob '!.git' --glob '!crates/dara-typ2docx/**' \
+  if rg -n -i --hidden --glob '!.git' \
     -f "$HOME/.config/dara-denylist.txt" .; then
     echo "ERROR: local denylist match detected" >&2
     exit 1

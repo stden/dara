@@ -14,44 +14,105 @@ env:
 
 jobs:
   rust:
-    name: Rust (fmt, clippy, test, bdd, bench, doc, deny, 100% cov)
+    name: Rust (fmt, clippy, test, bdd, doc, deny)
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: dara_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/dara_test
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy, llvm-tools-preview
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-check
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-deny,cargo-llvm-cov
+          tool: cargo-deny
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - name: Run tests
+      - name: Run workspace tests (all features)
         run: cargo test --workspace --all-features
       - name: Run Cucumber BDD suite
         run: cargo test -p dara-bdd
-      - name: Compile benchmarks
-        run: cargo bench --workspace --no-run
+      - name: Run Rust doctests
+        run: cargo test --workspace --all-features --doc
       - name: Build Rustdoc
         env:
           RUSTDOCFLAGS: "-D warnings"
         run: cargo doc --workspace --all-features --no-deps
       - name: Check advisories, bans, licenses, and sources
         run: cargo deny check
-      - name: Enforce 100% line & function coverage across all Rust crates
+
+  rust-cov:
+    name: Rust Coverage (100% lines, functions & regions)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: dara_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/dara_test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-cov
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - name: Enforce 100% line, function & region coverage across all Rust crates
         run: >
-          cargo llvm-cov --workspace --exclude dara-bdd
+          cargo llvm-cov --workspace --all-features --exclude dara-bdd
           --fail-under-lines 100 --fail-under-functions 100
-          --fail-under-regions 99 --summary-only
+          --fail-under-regions 100 --summary-only
+
+  rust-bench:
+    name: Rust Benchmarks (compile check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-bench
+      - name: Compile benchmarks
+        run: cargo bench --workspace --no-run
 
   python:
     name: Python SSOT (ruff, mypy, pytest 100% cov, drift check, bench)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: false
@@ -64,7 +125,8 @@ jobs:
       - name: Run Pytest with 100% branch coverage
         run: >
           uv run --directory python/dara-ssot pytest
-          --cov=dara_ssot --cov-branch --cov-fail-under=100 -v
+          --cov=dara_ssot --cov-branch --cov-report=term-missing
+          --cov-fail-under=100 -v
       - name: Run Python SSOT microbenchmarks
         run: uv run --directory python/dara-ssot python benchmarks/bench_ssot.py
       - name: Verify Typst SSOT artifacts and currency-leak scan
@@ -79,8 +141,8 @@ jobs:
     name: Node GEO & CSP Linter (100% cov, bdd, bench)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Run Node tests and enforce 100% line, branch & function coverage
@@ -88,7 +150,7 @@ jobs:
           node --test --experimental-test-coverage
           --test-coverage-lines=100 --test-coverage-branches=100
           --test-coverage-functions=100
-          --test-coverage-exclude='packages/dara-geo-lint/test/**'
+          --test-coverage-include='packages/dara-geo-lint/{src,bin}/**/*.mjs'
           packages/dara-geo-lint/test/*.test.mjs
       - name: Run Node microbenchmarks
         run: node packages/dara-geo-lint/benchmarks/bench-geo-lint.mjs
@@ -97,7 +159,7 @@ jobs:
     name: Repo Lints (yamllint, actionlint, shellcheck)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: false
@@ -114,7 +176,7 @@ jobs:
     name: Secret Scan (gitleaks)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: gitleaks/gitleaks-action@v3

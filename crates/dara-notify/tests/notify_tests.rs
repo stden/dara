@@ -16,6 +16,7 @@ use wiremock::{
 struct SlowBlockingNotifier {
     channel: ChannelName,
     gate: Arc<tokio::sync::Notify>,
+    done: Arc<tokio::sync::Notify>,
 }
 
 impl Notifier for SlowBlockingNotifier {
@@ -26,7 +27,27 @@ impl Notifier for SlowBlockingNotifier {
     fn send<'a>(&'a self, _msg: &'a Notification) -> NotifyFuture<'a, Result<(), NotifyError>> {
         Box::pin(async move {
             self.gate.notified().await;
+            self.done.notify_one();
             Ok(())
+        })
+    }
+}
+
+struct SignalingNotifier<N> {
+    inner: Arc<N>,
+    done: Arc<tokio::sync::Notify>,
+}
+
+impl<N: Notifier> Notifier for SignalingNotifier<N> {
+    fn channel(&self) -> &ChannelName {
+        self.inner.channel()
+    }
+
+    fn send<'a>(&'a self, msg: &'a Notification) -> NotifyFuture<'a, Result<(), NotifyError>> {
+        Box::pin(async move {
+            let res = self.inner.send(msg).await;
+            self.done.notify_one();
+            res
         })
     }
 }
@@ -337,32 +358,98 @@ async fn telegram_webhook_and_fanout_dispatcher_deliver_retry_and_handle_errors(
     assert!(panic_outcomes[0].result.is_ok());
     assert!(panic_outcomes[1].result.is_err());
 
-    // Background fire-and-forget dispatch + semaphore saturation
-    let gate = Arc::new(tokio::sync::Notify::new());
-    let slow = Arc::new(SlowBlockingNotifier {
-        channel: ChannelName::try_new("slow").unwrap(),
-        gate: gate.clone(),
-    });
-    let sat_dispatcher = FanoutDispatcher::new(vec![slow, ok_mem.clone()]).with_max_in_flight(1);
-    let spawned_first = sat_dispatcher.dispatch_background(msg.clone());
-    assert_eq!(spawned_first, 1);
-    tokio::task::yield_now().await;
-    gate.notify_waiters();
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    // Background fire-and-forget dispatch + semaphore saturation (with active tracing subscriber)
+    struct VisitAll;
+    impl tracing::field::Visit for VisitAll {
+        fn record_debug(&mut self, _field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            let _ = format!("{value:?}");
+        }
+    }
+    struct TraceAll;
+    impl tracing::Subscriber for TraceAll {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _span: &tracing::span::Id, values: &tracing::span::Record<'_>) {
+            values.record(&mut VisitAll);
+        }
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            event.record(&mut VisitAll);
+        }
+        fn enter(&self, _span: &tracing::span::Id) {}
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+    struct NoopLog;
+    impl tracing::log::Log for NoopLog {
+        fn enabled(&self, _metadata: &tracing::log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, _record: &tracing::log::Record<'_>) {}
+        fn flush(&self) {}
+    }
+    static NOOP_LOG: NoopLog = NoopLog;
 
-    // Background success + failure logging branches
-    let bg_ok_mem = Arc::new(InMemoryNotifier::new(
-        ChannelName::try_new("bg-ok").unwrap(),
-    ));
-    let bg_ok = FanoutDispatcher::new(vec![bg_ok_mem.clone()]);
-    assert_eq!(bg_ok.dispatch_background(msg.clone()), 1);
+    for use_tracing in [false, true] {
+        let _trace_guard = if use_tracing {
+            Some(tracing::subscriber::set_default(TraceAll))
+        } else {
+            let _ = tracing::log::set_logger(&NOOP_LOG);
+            tracing::log::set_max_level(tracing::log::LevelFilter::Trace);
+            None
+        };
+        let _no_sub_guard = if use_tracing {
+            None
+        } else {
+            Some(tracing::subscriber::set_default(
+                tracing::subscriber::NoSubscriber::default(),
+            ))
+        };
 
-    let bg_fail = FanoutDispatcher::new(vec![Arc::new(InMemoryNotifier::fail_first_n(
-        ChannelName::try_new("bg-err").unwrap(),
-        1,
-        500,
-    ))]);
-    assert_eq!(bg_fail.dispatch_background(msg), 1);
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    assert_eq!(bg_ok_mem.recorded().len(), 1);
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let slow_done = Arc::new(tokio::sync::Notify::new());
+        let slow = Arc::new(SlowBlockingNotifier {
+            channel: ChannelName::try_new("slow").unwrap(),
+            gate: gate.clone(),
+            done: slow_done.clone(),
+        });
+        let sat_dispatcher =
+            FanoutDispatcher::new(vec![slow, ok_mem.clone()]).with_max_in_flight(1);
+        let spawned_first = sat_dispatcher.dispatch_background(msg.clone());
+        assert_eq!(spawned_first, 1);
+        tokio::task::yield_now().await;
+        gate.notify_waiters();
+        slow_done.notified().await;
+
+        // Background success + failure logging branches
+        let bg_ok_mem = Arc::new(InMemoryNotifier::new(
+            ChannelName::try_new("bg-ok").unwrap(),
+        ));
+        let bg_ok_done = Arc::new(tokio::sync::Notify::new());
+        let bg_ok = FanoutDispatcher::new(vec![Arc::new(SignalingNotifier {
+            inner: bg_ok_mem.clone(),
+            done: bg_ok_done.clone(),
+        })]);
+        assert_eq!(bg_ok.dispatch_background(msg.clone()), 1);
+
+        let bg_fail_done = Arc::new(tokio::sync::Notify::new());
+        let bg_fail = FanoutDispatcher::new(vec![Arc::new(SignalingNotifier {
+            inner: Arc::new(InMemoryNotifier::fail_first_n(
+                ChannelName::try_new("bg-err").unwrap(),
+                1,
+                500,
+            )),
+            done: bg_fail_done.clone(),
+        })]);
+        assert_eq!(bg_fail.dispatch_background(msg.clone()), 1);
+        bg_ok_done.notified().await;
+        bg_fail_done.notified().await;
+        assert_eq!(bg_ok_mem.recorded().len(), 1);
+        if !use_tracing {
+            tracing::log::set_max_level(tracing::log::LevelFilter::Off);
+        }
+    }
 }

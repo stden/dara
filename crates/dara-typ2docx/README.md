@@ -23,8 +23,8 @@ typ2docx compile "$project" --entry main.typ --output "$project/report.docx"
 
 ## Compile options
 
-- `--entry <file>` selects the `.typ` file relative to the project directory. It defaults to `VKR.typ`.
-- `-o, --output <path>` writes the DOCX to the given path. It defaults to `VKR.docx` in the project directory.
+- `--entry <file>` selects the `.typ` file relative to the project directory. It defaults to `main.typ`.
+- `-o, --output <path>` writes the DOCX to the given path. It defaults to `document.docx` in the project directory.
 - `--engine manual` is the default. It writes editable Office Math (OMML) equations, tables, and figures. It uses an A4 Word page profile with preset margins and styles.
 - `--engine docx-rust` selects the experimental backend for headings, paragraphs, and lists. It emits placeholders for features such as equations and tables.
 - `--reference-docx <path>` copies an existing DOCX byte for byte as the result. Relative reference paths resolve from the project directory.

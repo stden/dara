@@ -833,4 +833,33 @@ fn eval_validate_model_and_codegen_cover_remaining_error_regions() {
         },
     );
     assert!(nested_js_err.generate_js_esm().is_err());
+
+    // 6. generate_rust & generate_kotlin nested op and unknown var error propagation
+    let nested_bogus_expr = Expr::TableLookup {
+        op: "lookup_tier".to_string(),
+        table: TableName::from("discounts"),
+        args: vec![Expr::Operation {
+            op: "add".to_string(),
+            args: vec![Expr::Operation {
+                op: "bogus".to_string(),
+                args: vec![Expr::Variable {
+                    var: VarName::from("qty"),
+                }],
+            }],
+        }],
+    };
+    let bogus_rs = minimal_ruleset("bad_op", BTreeMap::new(), nested_bogus_expr);
+    assert!(bogus_rs.generate_rust().is_err());
+    assert!(bogus_rs.generate_js_esm().is_err());
+    assert!(bogus_rs.generate_kotlin("com.example.rules").is_err());
+
+    let unknown_var_rs = minimal_ruleset(
+        "bad_var",
+        BTreeMap::new(),
+        Expr::Variable {
+            var: VarName::from("missing"),
+        },
+    );
+    assert!(unknown_var_rs.generate_rust().is_err());
+    assert!(unknown_var_rs.generate_kotlin("com.example.rules").is_err());
 }

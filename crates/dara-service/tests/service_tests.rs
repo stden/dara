@@ -386,9 +386,82 @@ async fn bearer_auth_handles_all_header_and_extractor_paths() {
 
 #[tokio::test]
 async fn middleware_logging_and_bootstrap_runners_work() {
+    // Exercise log_requests, panic_response, wait_for_shutdown, and serve_* with NoSubscriber + tracing::log bridge
+    struct NoopLog;
+    impl tracing::log::Log for NoopLog {
+        fn enabled(&self, _metadata: &tracing::log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, _record: &tracing::log::Record<'_>) {}
+        fn flush(&self) {}
+    }
+    static NOOP_LOG: NoopLog = NoopLog;
+
+    let _ = tracing::log::set_logger(&NOOP_LOG);
+    tracing::log::set_max_level(tracing::log::LevelFilter::Trace);
+    let pre_trace_app = Router::new()
+        .route("/ok", get(|| async { StatusCode::OK }))
+        .route("/fail", get(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
+        .layer(middleware::from_fn(log_requests));
+    let no_sub = tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::default());
+    let _ = dara_service::panic_response(Box::new("silent panic"));
+    assert_eq!(
+        pre_trace_app
+            .clone()
+            .oneshot(Request::builder().uri("/ok").body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        pre_trace_app
+            .oneshot(Request::builder().uri("/fail").body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    wait_for_shutdown(std::future::ready(()), std::future::pending()).await;
+    wait_for_shutdown(std::future::pending(), std::future::ready(())).await;
+    let bind_log_a = HttpBind::new("127.0.0.1", 0);
+    let (tx_la, rx_la) = oneshot::channel::<()>();
+    let srv_la = tokio::spawn(async move {
+        serve_with_shutdown(
+            Router::new().route("/ok", get(|| async { "ok" })),
+            &bind_log_a,
+            async move {
+                let _ = rx_la.await;
+            },
+        )
+        .await
+    });
+    tokio::task::yield_now().await;
+    let _ = tx_la.send(());
+    assert!(srv_la.await.unwrap().is_ok());
+
+    let bind_log_b = HttpBind::new("127.0.0.1", 0);
+    let (tx_lb, rx_lb) = oneshot::channel::<()>();
+    let srv_lb = tokio::spawn(async move {
+        serve_with_connect_info_and_shutdown(
+            Router::new().route("/ok", get(|| async { "ok" })),
+            &bind_log_b,
+            async move {
+                let _ = rx_lb.await;
+            },
+        )
+        .await
+    });
+    tokio::task::yield_now().await;
+    let _ = tx_lb.send(());
+    assert!(srv_lb.await.unwrap().is_ok());
+    drop(no_sub);
+    tracing::log::set_max_level(tracing::log::LevelFilter::Off);
+
     init_tracing();
     init_tracing_compact();
     init_tracing_json();
+    let _ = dara_service::panic_response(Box::new("logged panic"));
 
     assert!(is_bot_user_agent("Mozilla/5.0 (compatible; Googlebot/2.1)"));
     assert!(!is_bot_user_agent("Mozilla/5.0 Safari/605.1"));
@@ -400,16 +473,8 @@ async fn middleware_logging_and_bootstrap_runners_work() {
         .route("/health", get(|| async { "ok" }))
         .route("/echo", post(|body: String| async move { body }))
         .route("/err", get(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
-        .route(
-            "/slow",
-            get(|| async {
-                tokio::time::sleep(Duration::from_millis(80)).await;
-                "done"
-            }),
-        )
         .layer(body_limit_layer(16))
         .layer(compression_layer())
-        .layer(timeout_layer(Duration::from_millis(40)))
         .layer(standard_layers(Duration::from_secs(2)))
         .layer(cors_restricted(vec!["https://app.example.com".to_string()]))
         .layer(middleware::from_fn(log_requests));
@@ -426,6 +491,19 @@ async fn middleware_logging_and_bootstrap_runners_work() {
         .unwrap();
     assert_eq!(skipped.status(), StatusCode::OK);
 
+    let echo_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/echo")
+                .body(Body::from("hi"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(echo_ok.status(), StatusCode::OK);
+
     let err_500 = app
         .clone()
         .oneshot(
@@ -438,13 +516,6 @@ async fn middleware_logging_and_bootstrap_runners_work() {
         .await
         .unwrap();
     assert_eq!(err_500.status(), StatusCode::INTERNAL_SERVER_ERROR);
-
-    let timed_out = app
-        .clone()
-        .oneshot(Request::builder().uri("/slow").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(timed_out.status(), StatusCode::REQUEST_TIMEOUT);
 
     let permissive_app = Router::new()
         .route("/", get(|| async { "ok" }))
@@ -516,7 +587,7 @@ async fn middleware_logging_and_bootstrap_runners_work() {
         })
         .await
     });
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    tokio::task::yield_now().await;
     let _ = tx1.send(());
     assert!(srv1.await.unwrap().is_ok());
 
@@ -529,7 +600,7 @@ async fn middleware_logging_and_bootstrap_runners_work() {
         })
         .await
     });
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    tokio::task::yield_now().await;
     let _ = tx2.send(());
     assert!(srv2.await.unwrap().is_ok());
 
@@ -544,4 +615,21 @@ async fn middleware_logging_and_bootstrap_runners_work() {
         .await
         .unwrap_err();
     assert!(matches!(err2, BootstrapError::Bind { .. }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn timeout_layer_returns_408_with_paused_clock() {
+    let app = Router::new()
+        .route(
+            "/slow",
+            get(|| async { std::future::pending::<&'static str>().await }),
+        )
+        .layer(timeout_layer(Duration::from_millis(40)))
+        .layer(middleware::from_fn(log_requests));
+
+    let res = app
+        .oneshot(Request::builder().uri("/slow").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::REQUEST_TIMEOUT);
 }

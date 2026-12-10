@@ -50,7 +50,7 @@ pub fn build_docx_v2(doc: &IrDocument) -> Result<Vec<u8>> {
                 }
             }
             // Пока ещё не портированы — отдаём явный маркер, чтобы он
-            // был сразу заметен при ручной проверке VKR.docx.
+            // был сразу заметен при ручной проверке document.docx.
             Block::Equation { .. } => {
                 out.document.push(unsupported_marker("Equation"));
             }

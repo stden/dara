@@ -213,7 +213,7 @@ impl ServiceAccountKey {
         let mut header = Header::new(alg);
         header.typ = Some("JWT".to_string());
         header.kid.clone_from(&self.private_key_id);
-        Ok(encode(&header, &claims, &enc_key)?)
+        encode(&header, &claims, &enc_key).map_err(SheetsError::from)
     }
 
     pub(crate) async fn exchange_token(

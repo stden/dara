@@ -30,12 +30,12 @@ enum Commands {
         /// Путь к каталогу проекта (должен содержать корневой .typ).
         project_path: PathBuf,
 
-        /// Имя выходного файла. По умолчанию VKR.docx в каталоге проекта.
+        /// Имя выходного файла. По умолчанию document.docx в каталоге проекта.
         #[arg(short, long)]
         output: Option<PathBuf>,
 
         /// Имя корневого файла внутри проекта.
-        #[arg(long, default_value = "VKR.typ")]
+        #[arg(long, default_value = "main.typ")]
         entry: String,
 
         /// Готовый DOCX-эталон: записать его байты как результат компиляции.

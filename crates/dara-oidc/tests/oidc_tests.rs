@@ -855,4 +855,235 @@ async fn oidc_error_paths_rng_failure_cookies_and_jwks_edges() {
         .verify_id_token(&empty_cfg, &tok_no_kid, "n1")
         .await
         .is_err());
+
+    // OidcState::try_new short session_secret error branch
+    let short_secret_cfg = OidcConfig::new(
+        "c",
+        "s",
+        "https://idp.example.test",
+        "https://app.example.test/cb",
+        b"short",
+        OidcEndpoints::google(),
+    );
+    assert!(OidcState::try_new(short_secret_cfg).is_err());
+
+    // Invalid cookie names in login_start, logout_post, and login_callback
+    let mut bad_state_cookie_cfg = OidcConfig::new(
+        "acme-client",
+        "secret",
+        idp.uri(),
+        "http://127.0.0.1:8080/auth/callback",
+        b"synthetic-32-byte-session-secret-key!!",
+        OidcEndpoints::custom(
+            format!("{}/authorize", idp.uri()),
+            format!("{}/token-200", idp.uri()),
+            format!("{}/jwks", idp.uri()),
+        ),
+    )
+    .with_allowed_id_token_algorithms(vec![Algorithm::HS256]);
+    bad_state_cookie_cfg.state_cookie_name = "bad\nstate".to_string();
+    bad_state_cookie_cfg.session_cookie_name = "bad\nsession".to_string();
+    let bad_cookie_app = oidc_router(Arc::new(OidcState::try_new(bad_state_cookie_cfg).unwrap()));
+    assert_eq!(
+        bad_cookie_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/auth/login")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(
+        bad_cookie_app
+            .oneshot(
+                Request::builder()
+                    .method(axum::http::Method::POST)
+                    .uri("/auth/logout")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+
+    // Callback verify_id_token error (L147) and invalid session_cookie_name error (L158)
+    Mock::given(method("POST"))
+        .and(path("/token-bad-id"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id_token": "not-a-valid-jwt"
+        })))
+        .mount(&idp)
+        .await;
+    let bad_id_cfg = OidcConfig::new(
+        "acme-client",
+        "secret",
+        idp.uri(),
+        "http://127.0.0.1:8080/auth/callback",
+        b"synthetic-32-byte-session-secret-key!!",
+        OidcEndpoints::custom(
+            format!("{}/authorize", idp.uri()),
+            format!("{}/token-bad-id", idp.uri()),
+            format!("{}/jwks", idp.uri()),
+        ),
+    )
+    .with_allowed_id_token_algorithms(vec![Algorithm::HS256]);
+    let bad_id_app = oidc_router(Arc::new(OidcState::try_new(bad_id_cfg).unwrap()));
+    let login_ok = bad_id_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/auth/login")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let sc_ok = login_ok
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let loc_ok = Url::parse(
+        login_ok
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let st_ok = loc_ok
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .unwrap()
+        .1
+        .into_owned();
+    let nonce_ok = loc_ok
+        .query_pairs()
+        .find(|(k, _)| k == "nonce")
+        .unwrap()
+        .1
+        .into_owned();
+    assert_eq!(
+        bad_id_app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/auth/callback?code=c&state={st_ok}"))
+                    .header(header::COOKIE, sc_ok.clone())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let valid_cb_id_tok = encode(
+        &Header {
+            alg: Algorithm::HS256,
+            kid: Some("k1".to_string()),
+            ..Default::default()
+        },
+        &json!({
+            "iss": idp.uri(),
+            "aud": "acme-client",
+            "sub": "alice",
+            "email": "alice@example.com",
+            "email_verified": true,
+            "nonce": nonce_ok,
+            "iat": unix_now(),
+            "exp": unix_now() + 600
+        }),
+        &EncodingKey::from_secret(&jwk_secret),
+    )
+    .unwrap();
+    Mock::given(method("POST"))
+        .and(path("/token-valid-id"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id_token": valid_cb_id_tok
+        })))
+        .mount(&idp)
+        .await;
+    let mut bad_sess_name_cfg = OidcConfig::new(
+        "acme-client",
+        "secret",
+        idp.uri(),
+        "http://127.0.0.1:8080/auth/callback",
+        b"synthetic-32-byte-session-secret-key!!",
+        OidcEndpoints::custom(
+            format!("{}/authorize", idp.uri()),
+            format!("{}/token-valid-id", idp.uri()),
+            format!("{}/jwks", idp.uri()),
+        ),
+    )
+    .with_allowed_id_token_algorithms(vec![Algorithm::HS256]);
+    bad_sess_name_cfg.session_cookie_name = "bad\nsession".to_string();
+    let bad_sess_app = oidc_router(Arc::new(OidcState::try_new(bad_sess_name_cfg).unwrap()));
+    assert_eq!(
+        bad_sess_app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/auth/callback?code=c&state={st_ok}"))
+                    .header(header::COOKIE, sc_ok)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+
+    // RNG failure branches at call 0, 1, and 2 in login_start
+    for fail_at in 0..3 {
+        let counter = std::sync::atomic::AtomicUsize::new(0);
+        let rng_cfg = OidcConfig::new(
+            "acme-client",
+            "secret",
+            idp.uri(),
+            "http://127.0.0.1:8080/auth/callback",
+            b"synthetic-32-byte-session-secret-key!!",
+            OidcEndpoints::custom(
+                format!("{}/authorize", idp.uri()),
+                format!("{}/token-valid-id", idp.uri()),
+                format!("{}/jwks", idp.uri()),
+            ),
+        );
+        let rng_state = OidcState::try_new(rng_cfg).unwrap().with_rng(move |buf| {
+            let idx = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if idx == fail_at {
+                Err("entropy unavailable".to_string())
+            } else {
+                buf.fill(0xAB);
+                Ok(())
+            }
+        });
+        let rng_app = oidc_router(Arc::new(rng_state));
+        assert_eq!(
+            rng_app
+                .oneshot(
+                    Request::builder()
+                        .uri("/auth/login")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
 }

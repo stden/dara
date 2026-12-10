@@ -119,19 +119,25 @@ pub struct QdrantClient {
 impl QdrantClient {
     /// Construct a [`QdrantClient`] with an optional `api-key` header.
     pub fn try_new(base_url: impl Into<String>, api_key: Option<&str>) -> Result<Self, RagError> {
+        Self::try_new_inner(base_url.into(), api_key)
+    }
+
+    fn try_new_inner(base_url: String, api_key: Option<&str>) -> Result<Self, RagError> {
         let mut headers = HeaderMap::new();
         if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
             let validated = ApiKey::try_new(key)?;
             headers.insert("api-key", validated.header_value());
         }
-        let http = reqwest::Client::builder()
+        let normalized_base = base_url.trim_end_matches('/').to_string();
+        reqwest::Client::builder()
             .default_headers(headers)
             .timeout(Duration::from_secs(60))
-            .build()?;
-        Ok(Self {
-            http,
-            base_url: base_url.into().trim_end_matches('/').to_string(),
-        })
+            .build()
+            .map(|http| Self {
+                http,
+                base_url: normalized_base,
+            })
+            .map_err(RagError::from)
     }
 
     /// Ensure `collection` exists with `vector_size` and `distance`.

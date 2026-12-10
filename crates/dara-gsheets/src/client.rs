@@ -65,15 +65,17 @@ impl SheetsClient {
     }
 
     fn with_base_url_inner(auth: AuthConfig, base_url: String) -> Result<Self, SheetsError> {
-        let http = reqwest::Client::builder()
+        let normalized_base = base_url.trim_end_matches('/').to_string();
+        reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
-            .build()?;
-        Ok(Self {
-            http,
-            base_url: base_url.trim_end_matches('/').to_string(),
-            auth,
-            token_cache: Arc::new(Mutex::new(None)),
-        })
+            .build()
+            .map(|http| Self {
+                http,
+                base_url: normalized_base,
+                auth,
+                token_cache: Arc::new(Mutex::new(None)),
+            })
+            .map_err(SheetsError::from)
     }
 
     async fn resolve_bearer_token(&self) -> Result<String, SheetsError> {

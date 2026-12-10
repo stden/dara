@@ -30,6 +30,17 @@ fn build_docx_inner(
     metadata: &DocMetadata,
     layout: Option<&crate::converter::LayoutInfo>,
 ) -> Result<Vec<u8>> {
+    build_docx_to_writer(doc, state, metadata, layout, Cursor::new(Vec::new()))
+        .map(Cursor::into_inner)
+}
+
+pub(crate) fn build_docx_to_writer<W: std::io::Write + std::io::Seek>(
+    doc: &Document,
+    state: &NumberingState,
+    metadata: &DocMetadata,
+    layout: Option<&crate::converter::LayoutInfo>,
+    writer: W,
+) -> Result<W> {
     // TOC собираем тут, а не лениво в `write_toc`, потому что Builder читает
     // запись отдельно от документа (и поскольку оглавление обычно стоит
     // *перед* основными главами, к моменту его рендеринга остальные блоки
@@ -37,52 +48,42 @@ fn build_docx_inner(
     let toc_entries = collect_toc_entries(doc, state, layout);
     let mut b = Builder::new(state, toc_entries);
     let body_xml = build_document_xml(doc, &mut b);
+    let doc_rels_xml = doc_rels(&b);
+    let core_xml = core_props_xml(metadata);
 
-    let mut buf = Vec::<u8>::new();
-    {
-        let mut zip = ZipWriter::new(Cursor::new(&mut buf));
-        let opts =
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-        let stored_opts =
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let mut zip = ZipWriter::new(writer);
+    let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let stored_opts =
+        SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
 
-        write_part(&mut zip, "[Content_Types].xml", CONTENT_TYPES, opts)?;
-        write_part(&mut zip, "_rels/.rels", ROOT_RELS, opts)?;
-        write_part(
-            &mut zip,
-            "word/_rels/document.xml.rels",
-            &doc_rels(&b),
-            opts,
-        )?;
-        write_part(&mut zip, "word/styles.xml", STYLES_XML, opts)?;
-        write_part(&mut zip, "word/numbering.xml", NUMBERING_XML, opts)?;
-        write_part(&mut zip, "word/settings.xml", SETTINGS_XML, opts)?;
-        write_part(&mut zip, "word/header1.xml", HEADER_XML, opts)?;
-        write_part(&mut zip, "word/header2.xml", HEADER_XML, opts)?;
-        write_part(&mut zip, "word/footer1.xml", FOOTER_XML, opts)?;
-        // footer2.xml — пустой подвал для титульного листа.
-        // На титуле номер страницы не
-        // печатается, хотя сам лист входит в общий счёт. Для этого в
-        // sectPr добавлен <w:titlePg/> + footerReference w:type="first".
-        write_part(&mut zip, "word/footer2.xml", FOOTER_FIRST_XML, opts)?;
-        write_part(&mut zip, "word/document.xml", &body_xml, opts)?;
-        write_part(
-            &mut zip,
-            "docProps/core.xml",
-            &core_props_xml(metadata),
-            opts,
-        )?;
-        write_part(&mut zip, "docProps/app.xml", APP_PROPS_XML, opts)?;
+    // footer2.xml — пустой подвал для титульного листа (sectPr <w:titlePg/>).
+    let xml_parts: [(&str, &str); 13] = [
+        ("[Content_Types].xml", CONTENT_TYPES),
+        ("_rels/.rels", ROOT_RELS),
+        ("word/_rels/document.xml.rels", &doc_rels_xml),
+        ("word/styles.xml", STYLES_XML),
+        ("word/numbering.xml", NUMBERING_XML),
+        ("word/settings.xml", SETTINGS_XML),
+        ("word/header1.xml", HEADER_XML),
+        ("word/header2.xml", HEADER_XML),
+        ("word/footer1.xml", FOOTER_XML),
+        ("word/footer2.xml", FOOTER_FIRST_XML),
+        ("word/document.xml", &body_xml),
+        ("docProps/core.xml", &core_xml),
+        ("docProps/app.xml", APP_PROPS_XML),
+    ];
 
-        for entry in &b.media {
-            let media_opts = media_file_options(&entry.filename, opts, stored_opts);
-            zip.start_file(format!("word/media/{}", entry.filename), media_opts)?;
-            std::io::Write::write_all(&mut zip, &entry.bytes)?;
-        }
-
-        zip.finish()?;
+    for (part_name, part_xml) in xml_parts {
+        write_part(&mut zip, part_name, part_xml, opts)?;
     }
-    Ok(buf)
+
+    for entry in &b.media {
+        let media_opts = media_file_options(&entry.filename, opts, stored_opts);
+        zip.start_file(format!("word/media/{}", entry.filename), media_opts)?;
+        std::io::Write::write_all(&mut zip, &entry.bytes)?;
+    }
+
+    zip.finish().map_err(anyhow::Error::from)
 }
 
 fn media_file_options(

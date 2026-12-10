@@ -16,14 +16,20 @@ use anyhow::{Context, Result, anyhow};
 /// в [`tools/typst2docx/docx_writer.py::DocxWriter._resolve_image`],
 /// чтобы оба компилятора отдавали одинаково растрированный артефакт.
 const TARGET_WIDTH_PX: u32 = 1600;
+const MAX_TARGET_HEIGHT_PX: u32 = 16_384;
 
 fn compute_target_dimensions(svg_w: f32, svg_h: f32) -> Result<(f32, u32, u32)> {
     if !(svg_w.is_finite() && svg_h.is_finite()) || svg_w <= 0.0 || svg_h <= 0.0 {
         return Err(anyhow!("usvg: вырожденный размер дерева {svg_w}×{svg_h}"));
     }
     let scale = TARGET_WIDTH_PX as f32 / svg_w;
-    let px_h = (svg_h * scale).round().max(1.0) as u32;
-    Ok((scale, TARGET_WIDTH_PX, px_h))
+    let scaled_h = (svg_h * scale).round().max(1.0);
+    if !scaled_h.is_finite() || scaled_h > MAX_TARGET_HEIGHT_PX as f32 {
+        return Err(anyhow!(
+            "usvg: высота растра превышает допустимый предел ({scaled_h} > {MAX_TARGET_HEIGHT_PX})"
+        ));
+    }
+    Ok((scale, TARGET_WIDTH_PX, scaled_h as u32))
 }
 
 fn allocate_pixmap(px_w: u32, px_h: u32) -> Result<tiny_skia::Pixmap> {
@@ -45,13 +51,13 @@ pub fn svg_to_png(svg_bytes: &[u8]) -> Result<Vec<u8>> {
     let svg_size = tree.size();
     let (scale, px_w, px_h) = compute_target_dimensions(svg_size.width(), svg_size.height())?;
 
-    let mut pixmap = allocate_pixmap(px_w, px_h)?;
-    let transform = tiny_skia::Transform::from_scale(scale, scale);
-    resvg::render(&tree, transform, &mut pixmap.as_mut());
-
-    pixmap
-        .encode_png()
-        .context("tiny-skia: кодирование pixmap → PNG")
+    allocate_pixmap(px_w, px_h).and_then(|mut pixmap| {
+        let transform = tiny_skia::Transform::from_scale(scale, scale);
+        resvg::render(&tree, transform, &mut pixmap.as_mut());
+        pixmap
+            .encode_png()
+            .context("tiny-skia: кодирование pixmap → PNG")
+    })
 }
 
 #[cfg(test)]
@@ -100,5 +106,7 @@ mod tests {
         assert!(compute_target_dimensions(10.0, -5.0).is_err());
         assert!(compute_target_dimensions(f32::NAN, 10.0).is_err());
         assert!(allocate_pixmap(0, 10).is_err());
+        let oversized_svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="10000000"><rect width="1" height="1"/></svg>"#;
+        assert!(svg_to_png(oversized_svg).is_err());
     }
 }

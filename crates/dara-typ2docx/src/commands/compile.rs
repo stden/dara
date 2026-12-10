@@ -13,7 +13,7 @@ use log::{info, warn};
 pub struct CompileOpts {
     /// Корневой каталог проекта Typst.
     pub project_path: PathBuf,
-    /// Явный путь к выходному `.docx` (иначе — `<project>/VKR.docx`).
+    /// Явный путь к выходному `.docx` (иначе — `<project>/document.docx`).
     pub output: Option<PathBuf>,
     /// Имя корневого `.typ` внутри проекта.
     pub entry: String,
@@ -39,7 +39,7 @@ pub fn run(opts: CompileOpts) -> Result<()> {
     let output = opts
         .output
         .clone()
-        .unwrap_or_else(|| project.join("VKR.docx"));
+        .unwrap_or_else(|| project.join("document.docx"));
 
     info!("корень проекта: {}", project.display());
     info!("точка входа:    {}", entry_path.display());

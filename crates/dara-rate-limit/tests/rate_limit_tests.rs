@@ -322,6 +322,66 @@ async fn axum_middleware_sets_rate_limit_headers_and_429_problem_details() {
             .status(),
         StatusCode::OK
     );
+    struct VisitAll;
+    impl tracing::field::Visit for VisitAll {
+        fn record_debug(&mut self, _field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            let _ = format!("{value:?}");
+        }
+    }
+    struct TraceAll;
+    impl tracing::Subscriber for TraceAll {
+        fn register_callsite(
+            &self,
+            _metadata: &'static tracing::Metadata<'static>,
+        ) -> tracing::subscriber::Interest {
+            tracing::subscriber::Interest::sometimes()
+        }
+        fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
+            Some(tracing::level_filters::LevelFilter::TRACE)
+        }
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _span: &tracing::span::Id, values: &tracing::span::Record<'_>) {
+            values.record(&mut VisitAll);
+        }
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            event.record(&mut VisitAll);
+        }
+        fn enter(&self, _span: &tracing::span::Id) {}
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+    struct NoopLog;
+    impl tracing::log::Log for NoopLog {
+        fn enabled(&self, _metadata: &tracing::log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, _record: &tracing::log::Record<'_>) {}
+        fn flush(&self) {}
+    }
+    static NOOP_LOG: NoopLog = NoopLog;
+
+    let _ = tracing::log::set_logger(&NOOP_LOG);
+    tracing::log::set_max_level(tracing::log::LevelFilter::Trace);
+    let no_sub = tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::default());
+    assert_eq!(
+        shared_app
+            .clone()
+            .oneshot(Request::builder().uri("/x").body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    drop(no_sub);
+    tracing::log::set_max_level(tracing::log::LevelFilter::Off);
+
+    let _trace_guard = tracing::subscriber::set_default(TraceAll);
+
     assert_eq!(
         shared_app
             .oneshot(Request::builder().uri("/x").body(Body::empty()).unwrap())

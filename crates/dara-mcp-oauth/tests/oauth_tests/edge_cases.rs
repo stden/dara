@@ -1462,6 +1462,12 @@ async fn pkce_verifier_accepts_dash_underscore_and_principal_rejects_non_utf8_au
     let verifier = "Abcd_Efgh-Ijkl_Mnop-Qrst_Uvwx-Yz01_2345-6789";
     let challenge = compute_s256_challenge(verifier);
     assert!(verify_pkce_s256(verifier, &challenge));
+    assert!(dara_mcp_oauth::is_valid_s256_challenge(
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-_z"
+    ));
+    assert!(!dara_mcp_oauth::is_valid_s256_challenge(
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa+_z"
+    ));
 
     let cfg = McpOAuthConfig::try_new(
         "https://auth.example.test",

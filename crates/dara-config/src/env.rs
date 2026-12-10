@@ -47,11 +47,17 @@ pub fn required_var(key: &str) -> Result<String, ConfigError> {
     required_var_from(key, env_lookup)
 }
 
+pub(crate) type LookupFn<'a> = dyn FnMut(&str) -> Result<Option<String>, ConfigError> + 'a;
+
 /// Testable variant of [`required_var`] accepting a custom lookup closure.
 pub fn required_var_from<F>(key: &str, mut get: F) -> Result<String, ConfigError>
 where
     F: FnMut(&str) -> Result<Option<String>, ConfigError>,
 {
+    required_var_dyn(key, &mut get)
+}
+
+fn required_var_dyn(key: &str, get: &mut LookupFn<'_>) -> Result<String, ConfigError> {
     match get(key)? {
         Some(value) if !value.trim().is_empty() => Ok(value),
         _ => Err(ConfigError::MissingVar(key.to_string())),
@@ -68,12 +74,23 @@ pub fn optional_var_from<F>(key: &str, mut get: F) -> Result<Option<String>, Con
 where
     F: FnMut(&str) -> Result<Option<String>, ConfigError>,
 {
-    Ok(get(key)?.filter(|v| !v.is_empty()))
+    optional_var_dyn(key, &mut get)
+}
+
+pub(crate) fn optional_var_dyn(
+    key: &str,
+    get: &mut LookupFn<'_>,
+) -> Result<Option<String>, ConfigError> {
+    get(key).map(|opt| opt.filter(|v| !v.is_empty()))
 }
 
 /// Read an optional environment variable or fall back to `default`.
 pub fn optional_var_or(key: &str, default: impl Into<String>) -> Result<String, ConfigError> {
-    Ok(optional_var(key)?.unwrap_or_else(|| default.into()))
+    optional_var_or_inner(key, default.into())
+}
+
+fn optional_var_or_inner(key: &str, default: String) -> Result<String, ConfigError> {
+    optional_var(key).map(|opt| opt.unwrap_or(default))
 }
 
 /// Parse a validated [`Port`] (1..=65535) from `key`, returning `default` if unset.
@@ -86,7 +103,15 @@ pub fn port_from<F>(key: &str, default: u16, mut get: F) -> Result<Port, ConfigE
 where
     F: FnMut(&str) -> Result<Option<String>, ConfigError>,
 {
-    match optional_var_from(key, &mut get)? {
+    port_dyn(key, default, &mut get)
+}
+
+pub(crate) fn port_dyn(
+    key: &str,
+    default: u16,
+    get: &mut LookupFn<'_>,
+) -> Result<Port, ConfigError> {
+    match optional_var_dyn(key, get)? {
         Some(raw) => {
             let parsed = raw
                 .trim()
@@ -117,7 +142,11 @@ pub fn bool_var_from<F>(key: &str, default: bool, mut get: F) -> Result<bool, Co
 where
     F: FnMut(&str) -> Result<Option<String>, ConfigError>,
 {
-    match optional_var_from(key, &mut get)? {
+    bool_var_dyn(key, default, &mut get)
+}
+
+fn bool_var_dyn(key: &str, default: bool, get: &mut LookupFn<'_>) -> Result<bool, ConfigError> {
+    match optional_var_dyn(key, get)? {
         Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
             "1" | "true" | "yes" | "on" => Ok(true),
             "0" | "false" | "no" | "off" => Ok(false),
@@ -140,7 +169,11 @@ pub fn u64_var_from<F>(key: &str, default: u64, mut get: F) -> Result<u64, Confi
 where
     F: FnMut(&str) -> Result<Option<String>, ConfigError>,
 {
-    match optional_var_from(key, &mut get)? {
+    u64_var_dyn(key, default, &mut get)
+}
+
+fn u64_var_dyn(key: &str, default: u64, get: &mut LookupFn<'_>) -> Result<u64, ConfigError> {
+    match optional_var_dyn(key, get)? {
         Some(raw) => raw
             .trim()
             .parse::<u64>()

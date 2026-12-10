@@ -2,3 +2,5 @@
 
 mod edge_cases;
 mod flow;
+#[cfg(feature = "sqlx-postgres")]
+mod postgres;

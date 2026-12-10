@@ -54,7 +54,7 @@ fn compile_writes_requested_docx_with_editable_math() {
 fn docx_rust_engine_compiles_with_default_file_names() {
     let project = tempfile::tempdir().expect("create project");
     std::fs::write(
-        project.path().join("VKR.typ"),
+        project.path().join("main.typ"),
         "= Overview\n\nThis paragraph uses the DocxRust engine.",
     )
     .expect("write project");
@@ -71,7 +71,7 @@ fn docx_rust_engine_compiles_with_default_file_names() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let xml = document_xml(&project.path().join("VKR.docx"));
+    let xml = document_xml(&project.path().join("document.docx"));
     assert!(xml.contains("Heading1"), "{xml}");
     assert!(
         xml.contains("This paragraph uses the DocxRust engine."),
@@ -110,7 +110,7 @@ fn compile_reports_missing_project_dir_and_unwritable_output_and_verbose_warning
 
     // 2. Unwritable output path (commands/compile.rs:58) + -v (main.rs:83)
     let project = tempfile::tempdir().expect("create project");
-    std::fs::write(project.path().join("VKR.typ"), "= Заголовок\n\nТекст.").expect("write");
+    std::fs::write(project.path().join("main.typ"), "= Заголовок\n\nТекст.").expect("write");
     let bad_out = typ2docx()
         .arg("compile")
         .arg(project.path())
@@ -123,7 +123,7 @@ fn compile_reports_missing_project_dir_and_unwritable_output_and_verbose_warning
     // 3. Unknown font triggers Typst layout warning (commands/compile.rs:62) + -vv (main.rs:84)
     let warn_proj = tempfile::tempdir().expect("create project");
     std::fs::write(
-        warn_proj.path().join("VKR.typ"),
+        warn_proj.path().join("main.typ"),
         "#set text(font: \"NonExistentAcmeFontXYZ\")\n= Тест\n\nТекст.",
     )
     .expect("write warn");
@@ -145,4 +145,14 @@ fn compile_reports_missing_project_dir_and_unwritable_output_and_verbose_warning
         stderr.contains("typst:"),
         "expected warning in stderr: {stderr}"
     );
+
+    // 4. Invalid Typst syntax triggers compile error (commands/compile.rs:55)
+    let broken_proj = tempfile::tempdir().expect("create broken project");
+    std::fs::write(broken_proj.path().join("main.typ"), "#broken_unknown_fn(").expect("write bad");
+    let broken_run = typ2docx()
+        .arg("compile")
+        .arg(broken_proj.path())
+        .output()
+        .expect("run compiler on invalid syntax");
+    assert!(!broken_run.status.success());
 }

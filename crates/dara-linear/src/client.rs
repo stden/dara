@@ -105,16 +105,26 @@ impl LinearClient {
     fn with_endpoint_inner(api_key: LinearApiKey, endpoint: String) -> Result<Self, LinearError> {
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, api_key.header);
-        let http = reqwest::Client::builder()
+        reqwest::Client::builder()
             .default_headers(headers)
             .timeout(Duration::from_secs(30))
-            .build()?;
-        Ok(Self {
-            http,
-            endpoint,
-            max_retries: 2,
-            retry_delay: Duration::from_millis(50),
-        })
+            .build()
+            .map(|http| Self {
+                http,
+                endpoint,
+                max_retries: 2,
+                retry_delay: Duration::from_millis(50),
+            })
+            .map_err(LinearError::from)
+    }
+
+    /// Override the base delay applied before retrying HTTP 429 responses.
+    ///
+    /// Defaults to `50 ms` (multiplied linearly by attempt number).
+    #[must_use]
+    pub fn with_retry_delay(mut self, retry_delay: Duration) -> Self {
+        self.retry_delay = retry_delay;
+        self
     }
 
     async fn graphql_raw(&self, query: &str, variables: Value) -> Result<Value, LinearError> {
@@ -155,7 +165,7 @@ impl LinearClient {
         variables: Value,
     ) -> Result<T, LinearError> {
         let data = self.graphql_raw(query, variables).await?;
-        Ok(serde_json::from_value(data)?)
+        serde_json::from_value(data).map_err(LinearError::from)
     }
 
     /// Query the currently authenticated Linear `viewer`.

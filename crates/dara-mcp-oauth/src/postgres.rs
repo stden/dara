@@ -1,7 +1,6 @@
 //! PostgreSQL [`OAuthStore`] backend (enabled via the `sqlx-postgres` Cargo feature).
 
-use serde::{de::DeserializeOwned, Serialize};
-use serde_json::Value;
+use serde::de::DeserializeOwned;
 use sqlx::{PgPool, Row};
 
 use crate::{
@@ -66,11 +65,11 @@ impl PostgresOAuthStore {
 
     /// Delete all expired OAuth state rows.
     pub async fn prune_expired(&self) -> Result<u64, OAuthStoreError> {
-        let done = sqlx::query("DELETE FROM dara_mcp_oauth_state WHERE expires_at <= now()")
+        sqlx::query("DELETE FROM dara_mcp_oauth_state WHERE expires_at <= now()")
             .execute(&self.pool)
             .await
-            .map_err(map_sqlx_err)?;
-        Ok(done.rows_affected())
+            .map(|done| done.rows_affected())
+            .map_err(map_sqlx_err)
     }
 }
 
@@ -78,13 +77,10 @@ fn map_sqlx_err(err: sqlx::Error) -> OAuthStoreError {
     OAuthStoreError::Backend(err.to_string())
 }
 
-fn to_json<T: Serialize>(value: &T) -> Result<Value, OAuthStoreError> {
-    serde_json::to_value(value).map_err(|e| OAuthStoreError::Backend(e.to_string()))
-}
-
 fn from_row_json<T: DeserializeOwned>(row: &sqlx::postgres::PgRow) -> Result<T, OAuthStoreError> {
-    let val: sqlx::types::Json<Value> = row.try_get("payload").map_err(map_sqlx_err)?;
-    serde_json::from_value(val.0).map_err(|e| OAuthStoreError::Backend(e.to_string()))
+    row.try_get::<sqlx::types::Json<T>, _>("payload")
+        .map(|sqlx::types::Json(val)| val)
+        .map_err(map_sqlx_err)
 }
 
 async fn revoke_lineage_tx(
@@ -104,8 +100,8 @@ async fn revoke_lineage_tx(
     .bind(grant_id.as_str())
     .execute(tx)
     .await
-    .map_err(map_sqlx_err)?;
-    Ok(())
+    .map(|_| ())
+    .map_err(map_sqlx_err)
 }
 
 impl OAuthStore for PostgresOAuthStore {
@@ -116,7 +112,6 @@ impl OAuthStore for PostgresOAuthStore {
         _max_clients: usize,
     ) -> StoreFuture<'a, Result<(), OAuthStoreError>> {
         Box::pin(async move {
-            let payload = to_json(&client)?;
             sqlx::query(
                 "INSERT INTO dara_mcp_oauth_state (kind, record_key, grant_id, payload, expires_at) \
                  VALUES ('client', $1, NULL, $2, now() + ($3::bigint * interval '1 second')) \
@@ -124,12 +119,12 @@ impl OAuthStore for PostgresOAuthStore {
                  SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at",
             )
             .bind(client.client_id.as_str())
-            .bind(sqlx::types::Json(payload))
+            .bind(sqlx::types::Json(&client))
             .bind(ttl_secs)
             .execute(&self.pool)
             .await
-            .map_err(map_sqlx_err)?;
-            Ok(())
+            .map(|_| ())
+            .map_err(map_sqlx_err)
         })
     }
 
@@ -157,18 +152,17 @@ impl OAuthStore for PostgresOAuthStore {
         ttl_secs: i64,
     ) -> StoreFuture<'a, Result<(), OAuthStoreError>> {
         Box::pin(async move {
-            let payload = to_json(&session)?;
             sqlx::query(
                 "INSERT INTO dara_mcp_oauth_state (kind, record_key, grant_id, payload, expires_at) \
                  VALUES ('consent', $1, NULL, $2, now() + ($3::bigint * interval '1 second'))",
             )
             .bind(nonce_hash.as_str())
-            .bind(sqlx::types::Json(payload))
+            .bind(sqlx::types::Json(&session))
             .bind(ttl_secs)
             .execute(&self.pool)
             .await
-            .map_err(map_sqlx_err)?;
-            Ok(())
+            .map(|_| ())
+            .map_err(map_sqlx_err)
         })
     }
 
@@ -214,19 +208,18 @@ impl OAuthStore for PostgresOAuthStore {
         ttl_secs: i64,
     ) -> StoreFuture<'a, Result<(), OAuthStoreError>> {
         Box::pin(async move {
-            let payload = to_json(&record)?;
             sqlx::query(
                 "INSERT INTO dara_mcp_oauth_state (kind, record_key, grant_id, payload, expires_at) \
                  VALUES ('code', $1, $2, $3, now() + ($4::bigint * interval '1 second'))",
             )
             .bind(code_hash.as_str())
             .bind(record.grant_id.as_str())
-            .bind(sqlx::types::Json(payload))
+            .bind(sqlx::types::Json(&record))
             .bind(ttl_secs)
             .execute(&self.pool)
             .await
-            .map_err(map_sqlx_err)?;
-            Ok(())
+            .map(|_| ())
+            .map_err(map_sqlx_err)
         })
     }
 
@@ -264,7 +257,6 @@ impl OAuthStore for PostgresOAuthStore {
                 ("access", access_hash.as_str(), &access, access_ttl),
                 ("refresh", refresh_hash.as_str(), &refresh, refresh_ttl),
             ] {
-                let payload = to_json(rec)?;
                 sqlx::query(
                     "INSERT INTO dara_mcp_oauth_state (kind, record_key, grant_id, payload, expires_at) \
                      VALUES ($1, $2, $3, $4, now() + ($5::bigint * interval '1 second'))",
@@ -272,7 +264,7 @@ impl OAuthStore for PostgresOAuthStore {
                 .bind(kind)
                 .bind(key)
                 .bind(rec.grant_id.as_str())
-                .bind(sqlx::types::Json(payload))
+                .bind(sqlx::types::Json(rec))
                 .bind(ttl)
                 .execute(&mut *tx)
                 .await
@@ -309,8 +301,11 @@ impl OAuthStore for PostgresOAuthStore {
             }
             if existing.consumed {
                 revoke_lineage_tx(&mut tx, &existing.grant_id).await?;
-                tx.commit().await.map_err(map_sqlx_err)?;
-                return Ok(RefreshOutcome::ReplayDetected);
+                return tx
+                    .commit()
+                    .await
+                    .map(|()| RefreshOutcome::ReplayDetected)
+                    .map_err(map_sqlx_err);
             }
 
             let scopes = match req.requested_scopes {
@@ -373,7 +368,6 @@ impl OAuthStore for PostgresOAuthStore {
                     req.refresh_ttl_secs,
                 ),
             ] {
-                let payload = to_json(rec)?;
                 sqlx::query(
                     "INSERT INTO dara_mcp_oauth_state (kind, record_key, grant_id, payload, expires_at) \
                      VALUES ($1, $2, $3, $4, now() + ($5::bigint * interval '1 second'))",
@@ -381,15 +375,17 @@ impl OAuthStore for PostgresOAuthStore {
                 .bind(kind)
                 .bind(key)
                 .bind(rec.grant_id.as_str())
-                .bind(sqlx::types::Json(payload))
+                .bind(sqlx::types::Json(rec))
                 .bind(ttl)
                 .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_err)?;
             }
 
-            tx.commit().await.map_err(map_sqlx_err)?;
-            Ok(RefreshOutcome::Rotated(scopes))
+            tx.commit()
+                .await
+                .map(|()| RefreshOutcome::Rotated(scopes))
+                .map_err(map_sqlx_err)
         })
     }
 
@@ -434,8 +430,7 @@ impl OAuthStore for PostgresOAuthStore {
                 return Ok(false);
             }
             revoke_lineage_tx(&mut tx, &tok.grant_id).await?;
-            tx.commit().await.map_err(map_sqlx_err)?;
-            Ok(true)
+            tx.commit().await.map(|()| true).map_err(map_sqlx_err)
         })
     }
 }

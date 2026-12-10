@@ -105,8 +105,7 @@ impl Serialize for IssuePriority {
 
 impl<'de> Deserialize<'de> for IssuePriority {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = i32::deserialize(deserializer)?;
-        Ok(Self::from_i32(raw))
+        i32::deserialize(deserializer).map(Self::from_i32)
     }
 }
 
@@ -160,8 +159,7 @@ impl Serialize for WorkflowStateKind {
 
 impl<'de> Deserialize<'de> for WorkflowStateKind {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = String::deserialize(deserializer)?;
-        Ok(Self::from_str_lossy(&raw))
+        String::deserialize(deserializer).map(|raw| Self::from_str_lossy(&raw))
     }
 }
 

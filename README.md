@@ -119,7 +119,7 @@ All packages enforce **100% test coverage**, Gherkin/BDD feature scenarios, stat
 ./scripts/lint.sh
 ```
 
-- **Rust**: `cargo fmt`, `cargo clippy -D warnings`, `cargo test --workspace --all-features`, Cucumber BDD (`cargo test -p dara-bdd`), Criterion benchmarks (`cargo bench --workspace --no-run`), `cargo deny check`, and `cargo llvm-cov --workspace --exclude dara-bdd --fail-under-lines 100 --fail-under-functions 100 --fail-under-regions 99`.
+- **Rust**: `cargo fmt`, `cargo clippy -D warnings`, `cargo test --workspace --all-features`, Cucumber BDD (`cargo test -p dara-bdd`), Criterion benchmarks (`cargo bench --workspace --no-run`), `cargo deny check`, and `cargo llvm-cov --workspace --all-features --exclude dara-bdd --fail-under-lines 100 --fail-under-functions 100 --fail-under-regions 100`.
 - **Python**: `ruff check`, `ruff format --check`, `mypy --strict`, `pytest-bdd` + `pytest --cov=dara_ssot --cov-branch --cov-fail-under=100`, and `python benchmarks/bench_ssot.py`.
 - **Node**: `eslint`, `node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100`, BDD scenario tests, and `node benchmarks/bench-geo-lint.mjs`.
 

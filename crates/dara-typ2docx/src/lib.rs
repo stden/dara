@@ -4,12 +4,12 @@
 //! ```no_run
 //! let artifacts = typ2docx::compile(typ2docx::CompileOptions {
 //!     project_root: "path/to/project".into(),
-//!     entry:        "path/to/project/VKR.typ".into(),
+//!     entry:        "path/to/project/main.typ".into(),
 //!     reference_docx: None,
 //!     engine:       typ2docx::DocxEngine::default(),
 //!     metadata:     typ2docx::DocMetadata::default(),
 //! })?;
-//! std::fs::write("VKR.docx", &artifacts.docx)?;
+//! std::fs::write("document.docx", &artifacts.docx)?;
 //! # Ok::<(), anyhow::Error>(())
 //! ```
 
@@ -80,7 +80,7 @@ pub struct CompileOptions {
     /// Корневой каталог проекта Typst (для разрешения относительных путей и
     /// `#include "..."`).
     pub project_root: PathBuf,
-    /// Файл-точка входа (обычно `VKR.typ` внутри project_root).
+    /// Файл-точка входа (обычно `main.typ` внутри project_root).
     pub entry: PathBuf,
     /// Готовый DOCX-эталон для режима точного воспроизведения. Относительный
     /// путь разрешается от `project_root`; байты возвращаются без перепаковки.
@@ -125,8 +125,11 @@ pub fn compile(opts: CompileOptions) -> Result<Artifacts> {
     }
 
     // 1. Строим World, указывающий на корень проекта.
-    let world = world::ProjectWorld::new(&opts.project_root, &opts.entry)?;
+    world::ProjectWorld::new(&opts.project_root, &opts.entry)
+        .and_then(|world| compile_with_world(world, opts))
+}
 
+fn compile_with_world(world: world::ProjectWorld, opts: CompileOptions) -> Result<Artifacts> {
     // 2. Получаем Content-дерево (pre-layout) + layout-карту страниц.
     let compiled = converter::compile_project(&world)
         .context("не удалось выполнить typst-eval / typst-compile")?;
@@ -152,20 +155,17 @@ pub fn compile(opts: CompileOptions) -> Result<Artifacts> {
     let metadata = resolve_metadata(opts.metadata.clone(), &opts.entry);
 
     // 4. IR → .docx (выбираем эмиттер по запрошенному бэкенду).
-    let docx = match opts.engine {
+    let docx_res = match opts.engine {
         DocxEngine::Manual => document_builder::build_docx_full(
             &document,
             &numbering_state,
             &metadata,
             compiled.layout.as_ref(),
-        )?,
-        DocxEngine::DocxRust => document_builder_v2::build_docx_v2(&document)?,
+        ),
+        DocxEngine::DocxRust => document_builder_v2::build_docx_v2(&document),
     };
-
-    Ok(Artifacts {
-        docx,
-        warnings: compiled.warnings,
-    })
+    let warnings = compiled.warnings;
+    docx_res.map(|docx| Artifacts { docx, warnings })
 }
 
 fn resolve_reference_docx(

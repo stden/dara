@@ -536,6 +536,19 @@
                     key: coll_b.into(),
                     runs: vec![Run::text("Unindexed source.")],
                 }),
+                // Hidden layout grid table AFTER title page (hits tables_media.rs line="360")
+                Block::Table {
+                    header: crate::tables::TableHeader::Absent,
+                    borders: crate::tables::TableBorders::Hidden,
+                    columns: vec![crate::tables::ColSpec::Fixed(2000)],
+                    rows: vec![vec![TableCell {
+                        runs: vec![Run::text("Body grid cell")],
+                        align: Align::Left,
+                    }]],
+                    caption: None,
+                    label: None,
+                    number: None,
+                },
                 Block::Flowchart(crate::ir::FlowchartSpec {
                     nodes: vec![
                         crate::ir::FlowchartNode {
@@ -579,4 +592,64 @@
         assert!(xml.contains("w:name=\"bm\""));
         assert!(xml.contains("[?]"));
         assert!(xml.contains("Unindexed source."));
+        assert!(xml.contains("w:line=\"360\""));
+
+        // Exercise all ZIP writer I/O error branches in build_docx_to_writer
+        struct FailingSeekWriter {
+            inner: std::io::Cursor<Vec<u8>>,
+            ops_left: usize,
+            failed: bool,
+        }
+        impl std::io::Write for FailingSeekWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if self.failed || self.ops_left == 0 {
+                    self.failed = true;
+                    return Err(std::io::Error::other("simulated write failure"));
+                }
+                self.ops_left -= 1;
+                self.inner.write(buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl std::io::Seek for FailingSeekWriter {
+            fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+                if self.failed {
+                    return Err(std::io::Error::other("simulated seek failure"));
+                }
+                self.inner.seek(pos)
+            }
+        }
+
+        let media_doc = Document {
+            blocks: vec![Block::Image {
+                source_path: "chart.png".into(),
+                alt: Some("chart".into()),
+                extension: "png".into(),
+                bytes: png_with_size(16, 16),
+            }],
+        };
+        let mut saw_ok = false;
+        for step in 0..300 {
+            let mut writer = FailingSeekWriter {
+                inner: std::io::Cursor::new(Vec::new()),
+                ops_left: step,
+                failed: false,
+            };
+            let _ = std::io::Write::flush(&mut writer);
+            if super::build_docx_to_writer(
+                &media_doc,
+                &NumberingState::default(),
+                &DocMetadata::default(),
+                None,
+                writer,
+            )
+            .is_ok()
+            {
+                saw_ok = true;
+                break;
+            }
+        }
+        assert!(saw_ok);
     }

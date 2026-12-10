@@ -30,7 +30,7 @@
     fn grid_col_widths(xml: &str) -> Vec<u32> {
         xml.split("<w:gridCol w:w=\"")
             .skip(1)
-            .filter_map(|chunk| chunk.split('"').next()?.parse().ok())
+            .filter_map(|chunk| chunk.split_once('"').and_then(|(w, _)| w.parse().ok()))
             .collect()
     }
 

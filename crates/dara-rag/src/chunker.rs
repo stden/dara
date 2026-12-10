@@ -262,8 +262,7 @@ fn split_with_overlap(text: &str, max_chars: usize, overlap_chars: usize) -> Vec
         if end >= chars.len() {
             break;
         }
-        let next_start = end.saturating_sub(overlap_chars);
-        start = if next_start <= start { end } else { next_start };
+        start = end.saturating_sub(overlap_chars).max(start + 1);
     }
     out
 }
@@ -281,4 +280,15 @@ fn find_natural_break(chars: &[char], start: usize, hard_end: usize) -> usize {
         }
     }
     hard_end
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_with_overlap;
+
+    #[test]
+    fn split_with_overlap_advances_when_overlap_reaches_break_offset() {
+        let parts = split_with_overlap("hello\nworld extra", 10, 6);
+        assert!(parts.len() >= 2);
+    }
 }

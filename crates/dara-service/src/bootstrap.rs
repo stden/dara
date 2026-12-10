@@ -100,8 +100,7 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     let listener = bind_tcp_listener(bind).await?;
-    let addr = listener.local_addr().map_err(BootstrapError::Serve)?;
-    info!(%addr, "HTTP server listening");
+    info!(listener = ?listener, "HTTP server listening");
 
     axum::serve(listener, app)
         .with_graceful_shutdown(signal)
@@ -124,8 +123,7 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     let listener = bind_tcp_listener(bind).await?;
-    let addr = listener.local_addr().map_err(BootstrapError::Serve)?;
-    info!(%addr, "HTTP server listening (with ConnectInfo)");
+    info!(listener = ?listener, "HTTP server listening (with ConnectInfo)");
 
     axum::serve(
         listener,
