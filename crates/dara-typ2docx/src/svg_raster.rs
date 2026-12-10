@@ -1,20 +1,11 @@
-//! Растеризация SVG → PNG до записи в `word/media`.
+//! SVG-to-PNG rasterization prior to embedding in `word/media`.
 //!
-//! Зачем: MS Word рендерит встроенный SVG нестабильно. Спецификация ECMA-376
-//! ввела расширение SVG-в-DOCX позже основного стандарта; Word 2019/2021
-//! на Windows падает на сложных Plotly-выгрузках, а LibreOffice
-//! пересохраняет SVG-часть в `.svgz` без реального gzip — после чего
-//! Word отказывается открыть файл (см. `tools/fix_docx_svgz.py`).
-//! Python-компилятор `tools/typst2docx` обходит это через
-//! `cairosvg.svg2png(output_width=1600)`. Здесь — то же самое на Rust,
-//! через `resvg`/`usvg`/`tiny-skia`, которые Typst и так тянет
-//! транзитивно.
+//! Microsoft Word handles embedded SVGs inconsistently across versions, so SVG
+//! images are rasterized at `TARGET_WIDTH_PX = 1600` via `resvg`/`usvg`/`tiny-skia`.
 
 use anyhow::{Context, Result, anyhow};
 
-/// Ширина PNG в пикселях. Совпадает со значением `output_width=1600`
-/// в [`tools/typst2docx/docx_writer.py::DocxWriter._resolve_image`],
-/// чтобы оба компилятора отдавали одинаково растрированный артефакт.
+/// Target PNG width in pixels (`1600 px` for crisp print/display output).
 const TARGET_WIDTH_PX: u32 = 1600;
 const MAX_TARGET_HEIGHT_PX: u32 = 16_384;
 
@@ -37,13 +28,10 @@ fn allocate_pixmap(px_w: u32, px_h: u32) -> Result<tiny_skia::Pixmap> {
         .ok_or_else(|| anyhow!("tiny-skia: не удалось аллоцировать pixmap {px_w}×{px_h}"))
 }
 
-/// Растеризовать SVG-байты в PNG-байты, сохраняя пропорции.
+/// Rasterize SVG bytes into PNG bytes while preserving aspect ratio.
 ///
-/// Ширина результата фиксируется на `TARGET_WIDTH_PX`; высота
-/// масштабируется по `viewBox`. Если SVG невалиден или у дерева нулевой
-/// размер — возвращается `Err`, и вызывающий код должен оставить
-/// исходные байты (fallback на сырое SVG-вложение, чтобы не терять
-/// картинку вовсе).
+/// Output width is fixed at `TARGET_WIDTH_PX`; height scales proportionally from `viewBox`.
+/// Returns an `Err` if the SVG is invalid or has degenerate bounds so callers can fall back.
 pub fn svg_to_png(svg_bytes: &[u8]) -> Result<Vec<u8>> {
     let opt = usvg::Options::default();
     let tree = usvg::Tree::from_data(svg_bytes, &opt).context("usvg: не удалось распарсить SVG")?;
@@ -64,8 +52,7 @@ pub fn svg_to_png(svg_bytes: &[u8]) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
 
-    /// Минимальный валидный SVG — синий квадрат 100×100.
-    /// Проверяет happy-path: парсинг, рендер, заголовок PNG.
+    /// Minimal valid SVG (100x100 blue square) testing parsing, rendering, and PNG header.
     #[test]
     fn rasterizes_minimal_svg() {
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
@@ -79,21 +66,21 @@ mod tests {
         );
     }
 
-    /// SVG с непропорциональным viewBox — высота должна масштабироваться.
+    /// Non-square viewBox should preserve aspect ratio when scaled to `TARGET_WIDTH_PX`.
     #[test]
     fn preserves_aspect_ratio() {
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">
             <rect width="200" height="100" fill="red"/>
         </svg>"#;
         let png = svg_to_png(svg).expect("растеризация должна пройти");
-        // Декодируем заголовок PNG: байты 16..20 — width BE, 20..24 — height BE.
+        // Decode PNG IHDR dimensions: bytes 16..20 = big-endian width, 20..24 = height.
         let w = u32::from_be_bytes(png[16..20].try_into().unwrap());
         let h = u32::from_be_bytes(png[20..24].try_into().unwrap());
         assert_eq!(w, TARGET_WIDTH_PX);
         assert_eq!(h, TARGET_WIDTH_PX / 2);
     }
 
-    /// Битый SVG — должны получить ошибку, а не панику.
+    /// Corrupted SVG bytes should return an error cleanly without panicking.
     #[test]
     fn rejects_garbage() {
         let result = svg_to_png(b"not an svg at all");

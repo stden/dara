@@ -71,6 +71,10 @@ Keep crates orthogonal and narrow. Higher-level or sibling integration crates (`
 
 ## 4. Engineering & Coding Standards
 
+### General
+
+- **English Comments**: All code comments (`//`, `///`, `//!`, `/* */`, `#`) across every language in the repository must be written in English.
+
 ### Rust (`crates/*`)
 
 - **Toolchain & Edition**: Workspace defaults are `edition = "2021"` and `rust-version = "1.85"`. Avoid newer syntax such as `let`-chains so MSRV compatibility holds across the workspace.

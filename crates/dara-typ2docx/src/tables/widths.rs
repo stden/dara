@@ -1,11 +1,11 @@
-/// Экранирует XML-спецсимволы в тексте.
+/// Escape XML special characters in text nodes.
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
 
-/// Суммарная длина текста всех `Run::Text`/`Run::Code` ячейки в знаках.
+/// Total character count across `Run::Text` and `Run::Code` runs in a cell.
 fn cell_text_len(cell: &Cell) -> usize {
     cell.runs
         .iter()
@@ -17,10 +17,8 @@ fn cell_text_len(cell: &Cell) -> usize {
         .sum()
 }
 
-/// Распределяет `usable` twips по столбцам согласно их `ColSpec`.
-/// `Fixed` берётся как есть; `Auto` оценивается по самой длинной строке
-/// текста столбца; остаток делится между `Fraction` пропорционально
-/// долям. При переполнении все ширины масштабируются вниз.
+/// Distribute `usable` twips across `columns`: `Fixed` verbatim, `Auto` from longest
+/// cell line, remaining width split proportionally among `Fraction`, scaling down on overflow.
 pub fn resolve_widths(columns: &[ColSpec], usable: u32, header: &[Row], body: &[Row]) -> Vec<u32> {
     debug_assert!(
         !columns.is_empty(),
@@ -71,9 +69,7 @@ pub fn resolve_widths(columns: &[ColSpec], usable: u32, header: &[Row], body: &[
     if total > usable {
         let k = usable as f32 / total as f32;
         for w in &mut widths {
-            // Масштабируем вниз, но не уже минимальной ширины столбца.
-            // При очень большом числе столбцов сумма после клампа может
-            // снова превысить usable — это физически неизбежно.
+            // Scale down proportionally without going below `MIN_COL`.
             *w = (((*w as f32) * k) as u32).max(MIN_COL);
         }
     } else if total < usable && n > 1 {

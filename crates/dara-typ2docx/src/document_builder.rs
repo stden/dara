@@ -1,16 +1,16 @@
-//! IR → .docx (ZIP + Office Open XML).
+//! IR -> `.docx` (ZIP + Office Open XML).
 //!
-//! Структура пакета:
+//! Package layout:
 //!   `[Content_Types].xml`
-//!   _rels/.rels                            — корень relationships
-//!   word/document.xml                      — содержимое
-//!   word/_rels/document.xml.rels           — styles / numbering / media / hyperlinks
-//!   word/styles.xml                        — Heading 1..6, Caption, Equation, …
-//!   word/numbering.xml                     — bullet / decimal (3 уровня)
-//!   word/media/*                           — изображения (PNG/JPG/SVG/GIF)
+//!   `_rels/.rels`                          — root relationships
+//!   `word/document.xml`                    — document body
+//!   `word/_rels/document.xml.rels`         — styles / numbering / media / hyperlinks
+//!   `word/styles.xml`                      — Heading 1..6, Caption, Equation, ...
+//!   `word/numbering.xml`                   — bullet / decimal (3 levels)
+//!   `word/media/*`                         — embedded images (PNG/JPG/SVG/GIF)
 //!
-//! Namespace `m` обязателен в корне document.xml — без него Word не рендерит
-//! OMML. Language tag `ru-RU` подставляется глобально через docDefaults.
+//! The `m` namespace on `document.xml` is required for Word to render OMML math,
+//! and language tag `ru-RU` is applied globally via docDefaults.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -25,8 +25,7 @@ use crate::ir::{Align, Block, Document, ListItem, ListKind, Run, TableCell, Text
 use crate::numbering::{NumberingState, ResolvedLabel};
 use crate::toc::{TocEntry, collect_toc_entries};
 
-// Префиксы w14/wp14 нужны для mc:Ignorable; без объявления xmlns
-// OpenXmlValidator выбрасывает MC_InvalidIgnorableAttribute (см. .NET-линтер).
+// Prefixes w14/wp14 are required for `mc:Ignorable` so OpenXML validators accept them.
 const DOC_XMLNS: &str = concat!(
     " xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"",
     " xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\"",
@@ -40,24 +39,20 @@ const DOC_XMLNS: &str = concat!(
     " mc:Ignorable=\"w14 wp14\"",
 );
 
-// A4 11906 twips minus MIIT margins: left 1701, right 567.
+// A4 11906 twips minus margins: left 1701, right 567.
 const TEXT_WIDTH_TWIPS: u32 = 9638;
 
-/// Newtype над `NonZeroU32` для id `bookmarkStart/bookmarkEnd`. Word
-/// требует id ≥ 1; с `NonZeroU32` невалидное значение `BookmarkId(0)`
-/// невозможно сконструировать без `unsafe`. Бонус: `Option<BookmarkId>`
-/// занимает 4 байта, не 8 (niche-оптимизация).
-/// `repr(transparent)` гарантирует тот же ABI и размер, что у u32.
+/// Newtype over `NonZeroU32` for `bookmarkStart`/`bookmarkEnd` IDs. Word requires
+/// ID >= 1; `NonZeroU32` prevents `BookmarkId(0)` and keeps `Option<BookmarkId>` at 4 bytes.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BookmarkId(NonZeroU32);
 
 impl BookmarkId {
-    /// Первый выдаваемый id. Word считает с 1, а не с 0.
+    /// First issued ID (Word counts from 1 rather than 0).
     const FIRST: Self = Self(NonZeroU32::MIN);
 
-    /// Следующий id. На переполнении (`u32::MAX` ≈ 4 млрд закладок —
-    /// нереально в одном docx) насыщаемся в MAX, не паникуем.
+    /// Next ID, saturating at `u32::MAX` rather than panicking on overflow.
     fn next(self) -> Self {
         Self(self.0.checked_add(1).unwrap_or(NonZeroU32::MAX))
     }
@@ -69,10 +64,8 @@ impl std::fmt::Display for BookmarkId {
     }
 }
 
-/// Newtype над `NonZeroU32` для `<wp:docPr id="..">` / `<pic:cNvPr id="..">`
-/// картинок. Семантически отдельный счётчик: Word требует уникальность
-/// внутри одного «слоя» (drawing), но разрешает пересечения c bookmark-id.
-/// `NonZeroU32` исключает id=0 (Word считает с 1).
+/// Newtype over `NonZeroU32` for image `<wp:docPr id="..">` / `<pic:cNvPr id="..">`.
+/// Word requires unique IDs within drawings (separate from bookmarks) starting at 1.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DrawingId(NonZeroU32);
@@ -96,43 +89,31 @@ const IMAGE_MAX_HEIGHT_EMU: i64 = 7_200_000;
 const DEFAULT_IMAGE_WIDTH_EMU: i64 = 5_000_000;
 const DEFAULT_IMAGE_HEIGHT_EMU: i64 = 4_000_000;
 
-/// Накопитель ресурсов: изображения и hyperlinks превращаются в записи
-/// `word/_rels/document.xml.rels` + файлы в `word/media/`.
-/// `Default` намеренно не дерится: `BookmarkId`/`DrawingId` поверх
-/// `NonZeroU32` не имеют Default, а `Builder::default()` нигде не
-/// вызывается — все конструкторы идут через `Builder::new(...)`.
+/// Resource accumulator for `word/_rels/document.xml.rels` and `word/media/`.
+/// Always constructed via `Builder::new(...)` (`BookmarkId`/`DrawingId` have no `Default`).
 struct Builder {
-    /// Картинки: имя файла в word/media/ (без префикса) → байты.
+    /// Media entries: filename inside `word/media/` -> raw bytes.
     media: Vec<MediaEntry>,
-    /// Дедупликация: ключ источника (source_path или sha-подобный токен)
-    /// → rId уже добавленной картинки. Без неё каждый `image("foo.png")`
-    /// клал бы файл в архив повторно — Word/LO их не объединяют, а размер
-    /// .docx раздувается кратно числу повторов.
+    /// Deduplication map from source path or byte-hash token -> existing `rId`,
+    /// avoiding duplicate media files when the same image appears multiple times.
     media_index: HashMap<String, String>,
-    /// Внешние гиперссылки: rId → URL (для записи в _rels).
+    /// External hyperlinks: `rId` -> URL for `_rels`.
     hyperlinks: Vec<HyperlinkEntry>,
-    /// Счётчик уникальных rId. Стартует с 10, чтобы зарезервировать
-    /// rId1..rId9 под фиксированные части (styles, numbering, settings,
-    /// footer и т.д.).
+    /// Next relationship ID counter; starts at 10 so rId1..rId9 stay reserved
+    /// for fixed package parts (styles, numbering, settings, headers/footers).
     next_rid: u32,
-    /// Карта меток (label → resolved info).
+    /// Cross-reference label map (`label -> ResolvedLabel`).
     labels: HashMap<String, ResolvedLabel>,
-    /// Карта ключей библиографии: bib_key → номер источника [N].
+    /// Bibliography key -> sequential source index `[N]`.
     cite_index: HashMap<String, u32>,
-    /// Готовые TOC-записи (заголовки 1..3 уровня + bookmark + номер).
-    /// Передаются заранее, чтобы `write_toc` мог развернуть TOC-поле в
-    /// уже наполненные строки оглавления — иначе Word при открытии
-    /// показывает диалог «document contains fields that may refer to
-    /// other files» (TOC \o с пустым телом + принудительное обновление полей).
+    /// Precomputed TOC entries (headings level 1..=3 + bookmark + number) so
+    /// `write_toc` can populate pre-rendered lines immediately on document open.
     toc_entries: Vec<TocEntry>,
-    /// Уникальные id для bookmark’ов и docPr картинок. Newtype'ы (а не
-    /// «голый» u32) исключают перепутывание: компилятор не даст передать
-    /// `DrawingId` туда, где ожидается `BookmarkId`, и наоборот. По
-    /// памяти/коду — то же u32 (`#[repr(transparent)]`).
+    /// Distinct newtype counters for bookmark IDs and drawing IDs.
     next_bookmark_id: BookmarkId,
     next_drawing_id: DrawingId,
     has_section_breaks: bool,
-    /// Raw Typst label/key → Word-compatible bookmark name.
+    /// Raw Typst label/key -> Word-compatible bookmark name.
     bookmark_names: HashMap<String, String>,
     used_bookmark_names: HashSet<String>,
     current_chapter: u32,
@@ -178,10 +159,8 @@ impl Builder {
         id
     }
 
-    /// Добавить картинку, переиспользуя файл из `word/media/`, если он уже
-    /// был положен с таким же `source_path`. `source_path` пустой или
-    /// "embedded-image" → используем хэш байтов как ключ, иначе одна и та
-    /// же inline-картинка (без пути) попадёт в архив несколько раз.
+    /// Add an image asset, reusing any prior `word/media/` entry matching `source_path`
+    /// (or content FNV-1a hash when `source_path` is empty / `"embedded-image"`).
     fn add_media(&mut self, source_path: &str, ext: &str, bytes: Vec<u8>) -> String {
         let key = if source_path.is_empty() || source_path == "embedded-image" {
             format!("hash:{:016x}", fnv1a64(&bytes))

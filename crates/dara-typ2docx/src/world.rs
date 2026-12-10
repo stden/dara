@@ -1,17 +1,14 @@
-//! Реализация [`typst::World`] для локального каталога проекта.
+//! [`typst::World`] implementation backed by a local project directory.
 //!
-//! Что делает World:
-//! * хранит `main()` — FileId корневого файла;
-//! * даёт evaluator'у доступ к исходникам (`source()`) и бинарным файлам
-//!   (`file()`), разрешая пути относительно project_root;
-//! * публикует индекс шрифтов (`book()`) и сами шрифты (`font()`);
-//! * сообщает текущее время для `datetime.today()`.
+//! Responsibilities:
+//! * provides `main()` as the root entry `FileId`;
+//! * serves source files (`source()`) and binary assets (`file()`) relative to `project_root`;
+//! * exposes the font index (`book()`) and font bytes (`font()`);
+//! * provides the current date/time for `datetime.today()`.
 //!
-//! Шрифты берутся из `typst-assets` (встроенный набор DejaVu / Linux Libertine)
-//! плюс системные шрифты из стандартных каталогов ОС (`/usr/share/fonts` и
-//! т. п.). Системный набор нужен ради Times New Roman: без него Typst пишет
-//! «unknown font family: times new roman» на layout-проходе `typst::compile`
-//! (нужен для PAGEREF-карты), хотя в самом `.docx` шрифт прописан в `styles.xml`.
+//! Fonts combine `typst-assets` (DejaVu / Linux Libertine) with system font directories
+//! (such as `/usr/share/fonts`) so layout passes via `typst::compile` can resolve common
+//! document fonts while `.docx` styles declare their own font families in `styles.xml`.
 
 use std::collections::HashMap;
 use std::fs;
@@ -28,11 +25,11 @@ use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
 
-/// Один загруженный шрифт (файл + индекс внутри коллекции .ttc).
+/// Single font slot (raw font bytes + face index inside `.ttc` collections).
 struct FontSlot {
     bytes: Bytes,
     index: u32,
-    // Ленивая инициализация самого Font — парсинг OTF/TTF дорог.
+    // Lazy initialization because parsing OTF/TTF tables is expensive.
     font: once_cell::sync::OnceCell<Option<Font>>,
 }
 
@@ -80,9 +77,8 @@ fn shared_fonts(load_system_fonts: bool) -> Result<Arc<FontBundle>> {
     shared_fonts_in(cell, load_system_fonts, &mut typst_assets::fonts())
 }
 
-/// Кэш содержимого файлов и исходников. Чтобы `source(id)` и `file(id)`
-/// возвращали стабильные ссылки (Source хранит `FileId` внутри себя и
-/// кэшируется typst'ом по указателю), мы держим их в Arc.
+/// Cache of source files and binary bytes so `source(id)` and `file(id)` return
+/// stable pointer-cached instances across `typst` evaluations.
 #[derive(Default)]
 struct FileCache {
     sources: HashMap<FileId, Source>,
@@ -95,10 +91,8 @@ pub struct ProjectWorld {
     library: Arc<LazyHash<Library>>,
     fonts: Arc<FontBundle>,
     cache: Mutex<FileCache>,
-    /// Все bibitem-записи, найденные в исходниках при первом чтении
-    /// каждого файла. Сохраняем в порядке появления при `source(id)`,
-    /// дедуплицируя по ключу — если один и тот же файл прочитан повторно,
-    /// записи не дублируются.
+    /// Extracted `#bibitem(...)` entries recorded on first read of each source file,
+    /// deduplicated by key while preserving encounter order.
     bibitems: Mutex<Vec<crate::prep::RawBibItem>>,
     bibitem_keys: Mutex<std::collections::HashSet<String>>,
 }
@@ -151,7 +145,7 @@ impl ProjectWorld {
     fn from_parts(project_root: &Path, entry: &Path, fonts: Arc<FontBundle>) -> Self {
         let project_root = project_root.to_path_buf();
 
-        // Относительный путь от project_root к entry — это VirtualPath.
+        // Compute the `VirtualPath` relative to `project_root`.
         let rel = entry
             .strip_prefix(&project_root)
             .map(|p| p.to_path_buf())
@@ -170,16 +164,15 @@ impl ProjectWorld {
         }
     }
 
-    /// Возвращает все bibitem-записи (`#bibitem("k", [body])`), извлечённые
-    /// при чтении исходников. Порядок — first-seen-wins по ключу.
+    /// Return all extracted `#bibitem("k", [body])` entries in first-seen order.
     pub fn bibitems(&self) -> Vec<crate::prep::RawBibItem> {
         self.bibitems.lock().clone()
     }
 
-    /// Разрешает `FileId` в путь на диске.
+    /// Resolve a Typst `FileId` to a local filesystem path.
     fn resolve_path(&self, id: FileId) -> Result<PathBuf, FileError> {
         if id.package().is_some() {
-            // Пакеты `@preview/...` не поддерживаем — для ВКР они не нужны.
+            // Remote `@preview/...` packages are unsupported in offline compilation.
             return Err(FileError::Package(typst::diag::PackageError::Other(Some(
                 ecow::eco_format!("пакеты @preview не поддерживаются typ2docx"),
             ))));
@@ -221,9 +214,8 @@ impl World for ProjectWorld {
         let path = self.resolve_path(id)?;
         let raw = fs::read_to_string(&path).map_err(|e| FileError::from_io(e, &path))?;
 
-        // Препроцессинг: вырезаем `#bibitem(...)` и заменяем `#src(...)`
-        // на sentinel-токены. Без этого typst-eval не даст нам доступ к
-        // ключам цитат (они теряются внутри `context { … }`).
+        // Preprocess source: extract `#bibitem(...)` entries and replace `#src(...)`
+        // with sentinel tokens so citation keys survive `context { ... }` evaluation.
         let prepped = crate::prep::preprocess(&raw);
         {
             let mut keys = self.bibitem_keys.lock();
@@ -300,8 +292,7 @@ pub(crate) fn utc_now_parts(offset_hours: Option<i64>) -> Option<(i32, u8, u8, u
     utc_parts_from_unix_secs(secs, offset_hours)
 }
 
-/// Собирает FontBook + слоты шрифтов из встроенного набора typst-assets
-/// плюс системных шрифтов из стандартных каталогов ОС.
+/// Build a `FontBook` and font slots from embedded `typst-assets` fonts plus OS directories.
 fn load_fonts(
     load_system_fonts: bool,
     base_fonts: &mut dyn Iterator<Item = &[u8]>,
@@ -337,8 +328,7 @@ fn load_fonts_from(
     Ok((book, slots))
 }
 
-/// Стандартные каталоги системных шрифтов: общесистемные и домашний каталог
-/// пользователя.
+/// Standard system and user font directories.
 fn system_font_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![
         PathBuf::from("/usr/share/fonts"),
@@ -353,10 +343,10 @@ fn system_font_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// Рекурсивно читает все шрифтовые файлы каталога и добавляет их в FontBook.
+/// Recursively scan `dir` for font files and register them into `book` and `slots`.
 fn collect_fonts_from_dir(dir: &Path, book: &mut FontBook, slots: &mut Vec<FontSlot>) {
     let Ok(entries) = fs::read_dir(dir) else {
-        return; // каталога нет или нет доступа — пропускаем молча
+        return; // Silently skip missing or unreadable font directories.
     };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -378,8 +368,7 @@ fn collect_fonts_from_dir(dir: &Path, book: &mut FontBook, slots: &mut Vec<FontS
 }
 
 fn add_font_family(book: &mut FontBook, slots: &mut Vec<FontSlot>, data: Vec<u8>) {
-    // TTC-коллекции могут содержать несколько шрифтов; пробуем индексы 0..N
-    // до первой неудачи.
+    // `.ttc` collections can bundle multiple faces; load indices `0..` until None.
     let bytes = Bytes::new(data);
     for index in 0.. {
         let Some(font) = Font::new(bytes.clone(), index) else {

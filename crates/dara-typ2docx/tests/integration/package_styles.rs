@@ -1,4 +1,4 @@
-// ── OMML namespace объявлен (без него Word не рендерит формулы) ──────────
+// ── OMML namespace is declared (without it Word does not render math) ────
 
 #[test]
 fn document_declares_math_namespace() {
@@ -7,7 +7,7 @@ fn document_declares_math_namespace() {
     assert!(xml.contains("xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\""));
 }
 
-// ── Базовая структура ZIP всегда корректна ───────────────────────────────
+// ── Base ZIP structure is always valid ───────────────────────────────────
 
 #[test]
 fn docx_contains_all_required_parts() {
@@ -59,7 +59,7 @@ fn docx_declares_root_and_docprops_relationships() {
     );
 }
 
-// ── settings.xml с updateFields=false ────────────────────────────────────
+// ── settings.xml with updateFields=false ─────────────────────────────────
 
 #[test]
 fn settings_part_disables_update_fields_dialog() {
@@ -75,7 +75,7 @@ fn settings_part_disables_update_fields_dialog() {
         "settings.xml без updateFields=false: {settings}"
     );
 
-    // И зарегистрирован в [Content_Types].xml + document.xml.rels.
+    // Also registered in [Content_Types].xml and document.xml.rels.
     let mut ct = String::new();
     zip.by_name("[Content_Types].xml")
         .unwrap()
@@ -97,7 +97,7 @@ fn settings_part_disables_update_fields_dialog() {
     );
 }
 
-// ── Hyperlink-стиль: чёрный, без подчёркивания ───────────────────
+// ── Hyperlink style: black, without underline ────────────────────────────
 
 #[test]
 fn hyperlink_style_is_black_without_underline() {
@@ -109,17 +109,17 @@ fn hyperlink_style_is_black_without_underline() {
         .read_to_string(&mut styles)
         .unwrap();
     let hyperlink = character_style_xml(&styles, "Hyperlink");
-    // Старого синего цвета 0563C1 быть не должно.
+    // Legacy blue color 0563C1 must not be present.
     assert!(
         !hyperlink.contains("w:val=\"0563C1\""),
         "Hyperlink остался синим: {hyperlink}"
     );
-    // single-underline быть не должно.
+    // single-underline must not be present.
     assert!(
         !hyperlink.contains("<w:u w:val=\"single\"/>"),
         "Hyperlink остался с подчёркиванием: {hyperlink}"
     );
-    // И явный auto/none должен присутствовать.
+    // Explicit auto/none must be present.
     assert!(hyperlink.contains("<w:color w:val=\"auto\"/>"));
     assert!(hyperlink.contains("<w:u w:val=\"none\"/>"));
 }

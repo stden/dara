@@ -1,10 +1,9 @@
-//! typst → IR converter.
+//! Typst -> IR converter.
 //!
-//! Разделён на две фазы:
-//! 1. [`compile_project`]: запускает `typst_eval::eval` на главном Source,
-//!    возвращает Content-дерево (pre-layout) и layout-карту страниц
-//!    (через `typst::compile`).
-//! 2. [`walk_document`]: рекурсивно обходит Content и строит [`Document`].
+//! Split into two phases:
+//! 1. [`compile_project`]: evaluates the root `Source` with `typst_eval::eval`,
+//!    returning the pre-layout `Content` tree and page-number layout map via `typst::compile`.
+//! 2. [`walk_document`]: recursively walks `Content` into an IR [`Document`].
 
 use anyhow::Result;
 use comemo::Track;
@@ -40,7 +39,7 @@ use crate::ir::{
 use crate::math_handler::{self, MathNode};
 use crate::tables::{ColSpec, TableBorders, TableHeader};
 
-/// Продукт первой фазы.
+/// Output of phase 1 compilation.
 pub struct CompiledProject {
     pub content: Content,
     pub layout: Option<LayoutInfo>,
@@ -80,11 +79,9 @@ pub fn compile_project(world: &dyn World) -> Result<CompiledProject> {
     // ── Warnings ────────────────────────────────────────────────────────
     let warnings = sink.warnings().iter().map(format_diag).collect::<Vec<_>>();
 
-    // ── typst::compile → layout-карта PAGEREF ───────────────────────────
-    // layout-карта `label → номер страницы` нужна TOC-эмиттеру, чтобы
-    // PAGEREF-поля выходили с настоящими номерами вместо cached "1" (иначе
-    // build.sh приходится дёргать LibreOffice `update_fields()` ~8 с).
-    // Стоимость самого typst::compile — 50-200 мс.
+    // ── typst::compile -> PAGEREF layout map ─────────────────────────────
+    // Map `label -> page_number` for TOC emission so PAGEREF fields contain
+    // actual page numbers immediately without requiring an external update pass.
     let mut layout: Option<LayoutInfo> = None;
     let Warned {
         output,
@@ -105,10 +102,8 @@ pub fn compile_project(world: &dyn World) -> Result<CompiledProject> {
     })
 }
 
-/// Извлекает `label → номер страницы` из `Introspector` готового
-/// `PagedDocument`. Локатабельные элементы с `<label>` (heading'и,
-/// figure'ы, equation'ы) попадают в карту; не-меченые игнорируются —
-/// TOC-эмиттер использует `label_to_page.get(...)` с fallback на "1".
+/// Extract `label -> page_number` mappings from the `Introspector` of a `PagedDocument`.
+/// Unlabeled elements are skipped; TOC emission falls back to `"1"` for missing keys.
 fn extract_layout_info(doc: &typst::layout::PagedDocument) -> LayoutInfo {
     let mut map: HashMap<String, u32> = HashMap::new();
     let introspector = &doc.introspector;
@@ -143,7 +138,7 @@ fn log_layout_debug(map: &HashMap<String, u32>, enabled: bool) {
     }
 }
 
-/// Форматирование ошибок Typst в единое сообщение anyhow.
+/// Format Typst diagnostics into a single `anyhow::Error`.
 fn format_errors(phase: &str, errors: &[SourceDiagnostic]) -> anyhow::Error {
     let mut out = format!("{}: ошибки Typst:\n", phase);
     for (i, d) in errors.iter().enumerate() {
@@ -159,7 +154,7 @@ fn format_diag(d: &SourceDiagnostic) -> String {
     d.message.to_string()
 }
 
-// ─── Вторая фаза: Content → IR ───────────────────────────────────────────
+// ─── Phase 2: Content -> IR ──────────────────────────────────────────────
 
 include!("converter/postprocess.rs");
 include!("converter/walk.rs");
@@ -229,7 +224,7 @@ mod tests {
     fn compile_project_handles_source_error_layout_failure_hints_and_debug_log() {
         let _ = env_logger::builder()
             .is_test(true)
-            .filter_level(log::LevelFilter::Warn)
+            .filter_level(log::LevelFilter::Trace)
             .try_init();
         let broken = BrokenWorld::new();
         assert!(compile_project(&broken).is_err());
@@ -592,7 +587,7 @@ mod tests {
 
         let _ = env_logger::builder()
             .is_test(true)
-            .filter_level(log::LevelFilter::Warn)
+            .filter_level(log::LevelFilter::Trace)
             .try_init();
 
         // Explicit empty styles / 0em text size + StyledElem find_table_in_content
@@ -654,7 +649,7 @@ mod tests {
         assert!(!inner_math.is_empty());
 
         // 4. postprocess.rs: Figure caption:None, empty list continuation, empty last item continuation,
-        //    empty "где:" part, trailing text after sentinel, labeled H2 inside chapter
+        //    empty "where:" legend part, trailing text after sentinel, labeled H2 inside chapter
         let tail_sentinel = format!(
             "{}k1{} tail",
             crate::prep::CITE_OPEN,
@@ -781,7 +776,7 @@ mod tests {
     fn full_typst_project_conversion_covers_all_converter_branches() {
         let _ = env_logger::builder()
             .is_test(true)
-            .filter_level(log::LevelFilter::Warn)
+            .filter_level(log::LevelFilter::Trace)
             .try_init();
         let tmp = tempfile::tempdir().expect("tempdir");
         std::fs::write(

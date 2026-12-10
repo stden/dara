@@ -5,20 +5,17 @@ fn runs_from_inline(content: &Content) -> Vec<Run> {
     out
 }
 
-/// Кегль текста (в половинках пункта для `<w:sz>`), если набор стилей
-/// `#text(size: …)` / `#set text(size: …)` его явно задаёт.
+/// Font size in half-points (`<w:sz>`) when explicitly set via `#text(size: ...)`.
 ///
-/// 14 pt — канонический кегль тела ВКР; его задаёт стиль `Normal`, поэтому
-/// 14 pt трактуем как «наследовать» (`None`) и не засоряем документ
-/// инлайновыми `<w:sz>` на каждом run-е (важно для документного
-/// `#set text(size: 14pt)` в `main.typ`).
+/// 14 pt (28 half-points) is the canonical `Normal` body size, so 14 pt is treated
+/// as inherited (`None`) to avoid emitting redundant inline `<w:sz>` on every run.
 fn explicit_text_size(styles: &Styles) -> Option<u32> {
     if !styles.has(TextElem::size) {
         return None;
     }
     let pt = StyleChain::new(styles).get_cloned(TextElem::size).0.abs.to_pt();
     if pt <= 0.0 {
-        return None; // em-относительный размер на титуле не используется
+        return None; // Em-relative sizes are skipped in inline run attributes.
     }
     let half_points = (pt * 2.0).round() as u32;
     (half_points != 28).then_some(half_points)
@@ -125,8 +122,7 @@ fn collect_inline(
         return;
     }
 
-    // Inline raw / code (`` `code` ``). Block raw встречается редко в ВКР
-    // и обрабатывается как inline-run без переносов.
+    // Inline raw / code (`` `code` ``). Block raw is emitted as an inline run without breaks.
     if let Some(r) = content.to_packed::<RawElem>() {
         let text = match &r.text {
             RawContent::Text(s) => s.to_string(),
@@ -167,9 +163,8 @@ fn collect_inline(
 
     if let Some(r) = content.to_packed::<RefElem>() {
         let target = r.target.resolve().to_string();
-        // Пока считаем все Ref'ы внутрисдокументными ссылками на метку.
-        // Если позже определим, что target — ключ библиографии, поправим
-        // в numbering-проходе (Ref → Cite).
+        // Initially treat all `RefElem` nodes as internal label references; bibliography
+        // keys are promoted from `Ref` to `Cite` during the numbering pass.
         out.push(Run::Ref { target });
         return;
     }
@@ -188,7 +183,7 @@ fn collect_inline(
         return;
     }
 
-    // Неопознанный inline — спасаем plain_text.
+    // Fallback for unhandled inline elements: preserve plain text.
     let fallback = content.plain_text();
     if !fallback.is_empty() {
         out.push(Run::Text {
@@ -199,7 +194,7 @@ fn collect_inline(
     }
 }
 
-/// Склейка подряд идущих текстовых runs с одинаковым форматированием.
+/// Coalesce adjacent text runs with identical formatting and font size.
 fn merge_text(runs: &mut Vec<Run>) {
     let mut i = 0;
     while i + 1 < runs.len() {
@@ -227,4 +222,4 @@ fn merge_text(runs: &mut Vec<Run>) {
     }
 }
 
-// ─── Таблицы ─────────────────────────────────────────────────────────────
+// ─── Tables ──────────────────────────────────────────────────────────────

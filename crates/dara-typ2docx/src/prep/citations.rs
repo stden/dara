@@ -1,6 +1,5 @@
-/// Заменяет `#src(<src-k1>, <src-k2>, …)` на
-/// `zzCITEMARKzz src-k1,src-k2 zzCITEENDzz`. Сохраняет окружающие
-/// пробелы; не трогает строки внутри `"..."`.
+/// Replace `#src(<src-k1>, <src-k2>, ...)` with `zzCITEMARKzz src-k1,src-k2 zzCITEENDzz`,
+/// preserving surrounding whitespace and skipping string literals.
 pub fn replace_citations(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
     let bytes = src.as_bytes();
@@ -10,7 +9,7 @@ pub fn replace_citations(src: &str) -> String {
             i = next;
             continue;
         }
-        // Самый ранний быстрый отбор — стартовать только с символа `#`.
+        // Fast check: only inspect substrings starting with `#`.
         if bytes[i] == b'#' && src[i..].starts_with("#src(") {
             let after = i + "#src(".len();
             if let Some(close) = find_balanced_close(src, after, '(', ')') {
@@ -22,7 +21,7 @@ pub fn replace_citations(src: &str) -> String {
                     out.push_str(&keys.join(","));
                     out.push(' ');
                     out.push_str(CITE_CLOSE);
-                    i = close + 1; // пропустить ')' '(?)' …
+                    i = close + 1; // skip closing ')'
                     continue;
                 }
             }
@@ -34,8 +33,7 @@ pub fn replace_citations(src: &str) -> String {
     out
 }
 
-/// Найти все `<key>` или `<src-key>` метки внутри аргументов `#src(...)`.
-/// Возвращает ключи с префиксом `src-` (унифицированно).
+/// Extract all `<key>` / `<src-key>` labels from `#src(...)` arguments, normalized with `src-`.
 fn collect_label_keys(args: &str) -> Vec<String> {
     let mut keys = Vec::new();
     let bytes = args.as_bytes();

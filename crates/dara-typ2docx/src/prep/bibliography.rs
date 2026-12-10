@@ -1,7 +1,5 @@
-/// Извлекает все вызовы `#bibitem("key", [body])` верхнего уровня из
-/// исходника. Возвращает (текст без bibitem'ов, список `(key, body)`
-/// в порядке появления). `[body]` может содержать вложенные `[...]` —
-/// учитываем глубину скобок.
+/// Extract all top-level `#bibitem("key", [body])` calls from `src`, returning
+/// `(stripped_source, items)` in encounter order while tracking nested brackets.
 pub fn extract_bibitems(src: &str) -> (String, Vec<RawBibItem>) {
     let mut out = String::with_capacity(src.len());
     let mut items = Vec::new();
@@ -15,7 +13,7 @@ pub fn extract_bibitems(src: &str) -> (String, Vec<RawBibItem>) {
         if bytes[i] == b'#' && src[i..].starts_with("#bibitem(") {
             let after = i + "#bibitem(".len();
             let Some(close) = find_balanced_close(src, after, '(', ')') else {
-                // несбалансированный bibitem — оставляем как есть и идём дальше
+                // Unbalanced `#bibitem(` call: copy verbatim and continue scanning.
                 let ch = src[i..].chars().next().unwrap_or_default();
                 out.push(ch);
                 i += ch.len_utf8();
@@ -24,8 +22,7 @@ pub fn extract_bibitems(src: &str) -> (String, Vec<RawBibItem>) {
             let inside = &src[after..close];
             if let Some((key, body)) = split_bibitem_args(inside) {
                 items.push(RawBibItem { key, body });
-                // Bibitem из source просто исчезает — финальный список
-                // источников будет собран из `items` вручную.
+                // Strip the `#bibitem(...)` call; bibliography items are emitted from `items`.
                 i = close + 1;
                 continue;
             }
@@ -73,9 +70,7 @@ fn string_span_len(s: &str) -> usize {
     s.len()
 }
 
-/// Разобрать аргументы `#bibitem("key", [body])`. Допускает строку
-/// в одинарных или двойных кавычках для ключа; body — содержимое в
-/// квадратных скобках с балансом.
+/// Parse `#bibitem("key", [body])` arguments (single- or double-quoted key + balanced `[body]`).
 fn split_bibitem_args(args: &str) -> Option<(String, String)> {
     let trimmed = args.trim();
     let bytes = trimmed.as_bytes();
@@ -83,7 +78,7 @@ fn split_bibitem_args(args: &str) -> Option<(String, String)> {
         return None;
     }
 
-    // ── 1. Ключ-строка ───────────────────────────────────────────
+    // ── 1. Quoted key string ──────────────────────────────────────
     let quote = bytes[0] as char;
     if quote != '"' && quote != '\'' {
         return None;
@@ -101,7 +96,7 @@ fn split_bibitem_args(args: &str) -> Option<(String, String)> {
     }
     let key = trimmed[1..j].to_string();
 
-    // ── 2. Запятая → body в [...] ───────────────────────────────
+    // ── 2. Comma -> `[body]` ─────────────────────────────────────
     let after_key = &trimmed[j + 1..];
     let body_start_rel = after_key.find('[')?;
     let body_open_abs = j + 1 + body_start_rel;
@@ -110,9 +105,8 @@ fn split_bibitem_args(args: &str) -> Option<(String, String)> {
     Some((key, body))
 }
 
-/// Найти индекс символа закрытия (`close`), парного к открытию `open`,
-/// при условии что `s[start..]` начинается ВНУТРИ открытой скобки
-/// (то есть текущая глубина — 1). Учитывает строки в `"..."`.
+/// Find matching `close` delimiter for `open` starting just inside an opened group,
+/// ignoring double-quoted string literals.
 fn find_balanced_close(s: &str, start: usize, open: char, close: char) -> Option<usize> {
     let bytes = s.as_bytes();
     let mut depth = 1i32;
@@ -129,9 +123,8 @@ fn find_balanced_close(s: &str, start: usize, open: char, close: char) -> Option
                 in_str = false;
             }
         } else if c == b'"' {
-            // Только двойная кавычка — строковый литерал. Апостроф (') в
-            // markup/[body] (англ. possessive «drivers'», «don't») — обычный
-            // текст, а не разделитель; ср. find_top_level_caption (figures.rs).
+            // Only double quotes delimit Typst string literals; apostrophes inside markup
+            // (e.g. `drivers'` or `don't`) are ordinary text rather than delimiters.
             in_str = true;
         } else if c as char == open {
             depth += 1;

@@ -1,5 +1,5 @@
 impl Table {
-    /// Служебная строка номеров столбцов «1 2 3 …».
+    /// Column numbering row `1 2 3 ...`.
     pub fn numbering_row(&self) -> Row {
         debug_assert!(
             !self.columns.is_empty(),
@@ -17,7 +17,7 @@ impl Table {
         }
     }
 
-    /// Оценка высоты строки в twips по ширинам столбцов.
+    /// Estimate row height in twips from wrapped character counts per column width.
     fn row_height(&self, row: &Row, widths: &[u32]) -> u32 {
         let lines = row
             .cells
@@ -33,8 +33,7 @@ impl Table {
         lines * LINE_TWIPS
     }
 
-    /// Делит таблицу на части по бюджету высоты страницы. Каждая часть
-    /// начинается с шапки и строки номеров столбцов.
+    /// Split table into page-sized chunks; each chunk repeats headers and numbering row.
     pub fn split_into_parts(&self, widths: &[u32]) -> Vec<TablePart> {
         let has_header = !self.header.is_empty();
         let numbering = has_header.then(|| self.numbering_row());
@@ -77,7 +76,7 @@ impl Table {
             kind,
         });
 
-        // Собираем строки каждой части: шапка/номера спереди.
+        // Prepend header and column-numbering rows to each chunk.
         for part in parts.iter_mut() {
             let mut full = Vec::new();
             full.extend(self.header.iter().cloned().map(|mut row| {
@@ -93,15 +92,10 @@ impl Table {
         parts
     }
 
-    /// true — таблицу нужно выводить в альбомной ориентации.
-    ///
-    /// Дробные (`Fraction`) и `Auto` столбцы сжимаемы: текст в них
-    /// переносится, поэтому такая таблица помещается в портретный лист
-    /// уплотнением. Альбомная нужна, когда столбцов столько, что каждый
-    /// перестаёт быть читаемым в портретной ширине, либо когда сумма
-    /// фиксированных столбцов сама по себе не помещается в портрет.
+    /// Return `true` when the table should render in landscape orientation (either
+    /// more than 6 columns or fixed column widths exceed `PORTRAIT_USABLE`).
     pub fn needs_landscape(&self) -> bool {
-        /// Больше скольких столбцов таблица не остаётся читаемой в портрете.
+        /// Column count threshold above which portrait layout becomes too narrow.
         const MAX_PORTRAIT_COLUMNS: usize = 6;
         let fixed_sum: u32 = self
             .columns
@@ -114,12 +108,9 @@ impl Table {
         self.columns.len() > MAX_PORTRAIT_COLUMNS || fixed_sum > PORTRAIT_USABLE
     }
 
-    /// Генерирует OOXML-разметку таблицы. `render_cell` рисует абзацы
-    /// одной ячейки; второй аргумент — `keep_next`: для всех строк
-    /// части, кроме последней, замыкание обязано добавить `<w:keepNext/>`
-    /// в `w:pPr`, чтобы часть не разрывалась между страницами. Длинная
-    /// таблица выводится несколькими `w:tbl` с подписью «Окончание
-    /// табл. X.Y» между частями.
+    /// Render OOXML `<w:tbl>` fragments. `render_cell(cell, keep_next)` emits cell paragraphs;
+    /// when `keep_next` is true (all rows except the last of a chunk), callers must emit
+    /// `<w:keepNext/>` in `w:pPr` so table chunks stay together across page breaks.
     pub fn to_docx_xml(
         &self,
         usable: u32,
@@ -135,9 +126,7 @@ impl Table {
         let mut s = String::new();
         for part in &parts {
             if part.kind == TablePartKind::Continuation && !self.number.is_empty() {
-                // Подпись продолжения — стиль Caption, как у обычной подписи.
-                // Пропускаем для ненумерованных таблиц (number == ""),
-                // чтобы не выводить «Окончание табл. » без номера.
+                // Continuation caption using `Caption` style; skipped when `number` is empty.
                 s.push_str(&format!(
                     "<w:p><w:pPr><w:pStyle w:val=\"Caption\"/><w:keepNext/></w:pPr>\
                      <w:r><w:t xml:space=\"preserve\">Окончание табл. {}</w:t></w:r></w:p>",
@@ -149,7 +138,7 @@ impl Table {
         s
     }
 
-    /// Один `w:tbl` из набора строк.
+    /// Emit one `<w:tbl>` element for a single table chunk.
     fn write_tbl(
         &self,
         s: &mut String,
@@ -157,11 +146,7 @@ impl Table {
         widths: &[u32],
         render_cell: &mut dyn FnMut(&Cell, bool) -> String,
     ) {
-        // Порядок дочерних элементов tblPr фиксирован CT_TblPrBase:
-        // tblW (#6) → tblBorders (#10) → tblLayout (#12) →
-        // tblCellMar (#13). Microsoft365
-        // OpenXML валидатор отвергает обратный порядок
-        // (Sch_UnexpectedElementContent).
+        // OOXML `CT_TblPrBase` requires strict order: tblW -> tblBorders -> tblLayout -> tblCellMar.
         let table_width: u32 = widths.iter().sum();
         s.push_str(&format!(
             "<w:tbl><w:tblPr><w:tblW w:w=\"{table_width}\" w:type=\"dxa\"/>"
@@ -195,10 +180,8 @@ impl Table {
         }
         s.push_str("</w:tblGrid>");
         for (row_idx, row) in rows.iter().enumerate() {
-            // cantSplit — сама строка не рвётся между страницами.
-            // keepNext на всех строках, кроме последней, удерживает
-            // строки части вместе: Word целиком переносит часть на
-            // следующую страницу, если она не помещается.
+            // `cantSplit` prevents breaking inside a row; `keepNext` on all but the last
+            // row keeps the whole chunk together on one page.
             let keep_next = row_idx + 1 < rows.len();
             s.push_str("<w:tr><w:trPr><w:cantSplit/>");
             if row.kind == TableRowKind::Header {

@@ -1,21 +1,11 @@
-//! Математическое IR и эмиссия OMML (Office Math Markup Language).
+//! Math IR and Office Math Markup Language (OMML) serializer.
 //!
-//! # Почему не Pandoc?
-//! Спецификация разрешает и pandoc-shell-out, и прямую конверсию. Мы выбираем
-//! прямую конверсию, потому что:
-//!   * не плодим внешнюю зависимость (pandoc ≈ 200 МБ);
-//!   * сохраняем контроль над XML-схемой OMML (Word придирается к порядку
-//!     атрибутов и namespace'ам);
-//!   * работает без сети в любой CI/sandbox среде.
-//!
-//! Если потребуется pandoc-путь, его несложно подключить вместо `to_omml_*`:
-//! достаточно сериализовать MathNode в LaTeX и прогнать через `pandoc -f latex
-//! -t docx --standalone` с парсингом `word/document.xml`. Интерфейс IR
-//! останется тем же.
+//! Serializes [`MathNode`] directly to OMML XML instead of shelling out to `pandoc`,
+//! keeping the crate zero-external-dependency and preserving strict OOXML element ordering.
 
 use std::fmt::Write as _;
 
-/// Узел математического дерева.
+/// Math AST node.
 #[derive(Debug, Clone)]
 pub enum MathNode {
     Row(Vec<MathNode>),
@@ -41,8 +31,7 @@ pub enum MathNode {
 }
 
 impl MathNode {
-    /// Inline-обёртка: `<m:oMath>...</m:oMath>` — вставляется в текущий
-    /// `<w:p>` рядом с `<w:r>`.
+    /// Inline wrapper `<m:oMath>...</m:oMath>` embedded alongside `<w:r>` runs.
     pub fn to_omml_inline(&self) -> String {
         let mut out = String::new();
         out.push_str("<m:oMath>");
@@ -51,7 +40,7 @@ impl MathNode {
         out
     }
 
-    /// Display-обёртка для выключной формулы в отдельном абзаце.
+    /// Display wrapper `<m:oMathPara><m:oMath>...</m:oMath></m:oMathPara>`.
     pub fn to_omml_display(&self) -> String {
         let mut out = String::new();
         out.push_str(
@@ -64,19 +53,14 @@ impl MathNode {
         out
     }
 
-    /// Линейная текстовая запись формулы для видимого слоя DOCX.
-    ///
-    /// OMML остаётся полезным для inline-математики, но при открытии в части
-    /// проверяющих просмотрщиков выключные формулы отображались как один
-    /// номер. Текстовый слой делает формулу читаемой даже без OMML-рендера.
+    /// Linear Unicode math fallback representation for readable text previews.
     pub fn to_linear_text(&self) -> String {
         let mut out = String::new();
         self.write_linear_text(&mut out);
         normalize_linear_text(&out)
     }
 
-    /// Содержимое внутри уже открытой обёртки (`<m:e>`, `<m:num>` и т. п.).
-    /// Row раскрывается, иначе вызывается `write_element`.
+    /// Serialize child contents inside an open OMML container (`<m:e>`, `<m:num>`, etc.).
     pub fn write_children(&self, out: &mut String) {
         match self {
             MathNode::Row(items) => {
@@ -88,7 +72,7 @@ impl MathNode {
         }
     }
 
-    /// Сам узел со своей обёрткой (`<m:r>`, `<m:f>`, …).
+    /// Serialize this node together with its OMML wrapper tag (`<m:r>`, `<m:f>`, ...).
     pub fn write_element(&self, out: &mut String) {
         match self {
             MathNode::Row(items) => {
@@ -96,8 +80,8 @@ impl MathNode {
                     it.write_element(out);
                 }
             }
-            MathNode::Number(n) => write_run(out, n, None), // прямой шрифт
-            MathNode::Ident(id) => write_run(out, id, Some("i")), // курсив
+            MathNode::Number(n) => write_run(out, n, None), // upright
+            MathNode::Ident(id) => write_run(out, id, Some("i")), // italic
             MathNode::Func(f) => write_run(out, f, Some("p")),
             MathNode::Sym(s) => write_run(out, s, None),
             MathNode::Text(t) => write_run(out, t, Some("p")),
@@ -148,9 +132,7 @@ impl MathNode {
             }
             MathNode::Delim { open, close, body } => {
                 out.push_str("<m:d><m:dPr>");
-                // OMML ST_Char требует ровно один символ. Берём первый символ
-                // каждой стороны, чтобы многосимвольный токен не давал
-                // нон-конформный m:val (пустая сторона остаётся пустой).
+                // OMML `ST_Char` allows at most one char per delimiter side (empty allowed).
                 let _ = write!(
                     out,
                     "<m:begChr m:val=\"{}\"/><m:endChr m:val=\"{}\"/>",
@@ -279,10 +261,9 @@ fn write_linear_script_base(node: &MathNode, out: &mut String) {
 fn needs_fraction_parentheses(node: &MathNode, is_denominator: bool) -> bool {
     match node {
         MathNode::Row(items) => items.iter().any(|it| match it {
-            // Аддитивные операторы и сравнения требуют скобок в любой части
-            // дроби. Мультипликативные/деление меняют группировку только в
-            // ЗНАМЕНАТЕЛЕ: «a / b·c» читается как (a/b)·c, а смысл — a/(b·c);
-            // в числителе «a·b / c» уже корректно = (a·b)/c.
+            // Additive operators and comparisons need parentheses in either position;
+            // multiplicative/division ops alter grouping only in denominators:
+            // `a / b*c` parses as `(a/b)*c` rather than `a/(b*c)`.
             MathNode::Sym(s) => {
                 matches!(s.as_str(), "+" | "-" | "−" | "=" | "<" | ">" | "≤" | "≥")
                     || (is_denominator && matches!(s.as_str(), "×" | "⋅" | "/" | "÷"))
@@ -358,8 +339,7 @@ fn write_run(out: &mut String, text: &str, style: Option<&str>) {
     out.push_str("</m:t></m:r>");
 }
 
-/// Первый символ строки (OMML ST_Char — ровно один символ). Пустая строка
-/// остаётся пустой (Typst-«невидимый» разделитель `lr(. … |)`).
+/// Extract the first character of a string (`ST_Char` takes a single char; empty stays empty).
 fn first_char(s: &str) -> String {
     s.chars().next().map(String::from).unwrap_or_default()
 }

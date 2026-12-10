@@ -1,47 +1,33 @@
-//! Source-level препроцессор Typst-исходников.
+//! Source-level preprocessor for Typst files.
 //!
-//! Решает две задачи, которые невозможно/громоздко решить через
-//! `typst-eval`:
+//! Handles two constructs that are impractical to inspect cleanly via `typst-eval`:
 //!
-//! 1. `#src(<src-key1>, <src-key2>, …)` — кастомная функция, которая в Typst-runtime
-//!    возвращает строку `[1, 2]` через `context { … }`. На этапе eval
-//!    `context` не разворачивается, поэтому мы не видим реальные номера.
-//!    Решение: до запуска typst-eval заменяем все вызовы `#src(...)` на
-//!    sentinel-токен, который выживает eval как обычный текст. После
-//!    обхода Content в IR пост-проход в [`crate::converter`] разворачивает
-//!    sentinel в `Run::CiteGroup`.
-//!
-//! 2. `#bibitem("key", [body])` — также кастомная функция; eval раскрывает
-//!    её в блок с hanging-indent, но мы не можем надёжно отличить такой
-//!    блок от обычного абзаца. Решение: вырезаем `#bibitem(...)` из
-//!    исходника и собираем `(key, body)` в `Vec<RawBibItem>`. Билдер
-//!    добавляет их в IR после walk_document как явные `Block::BibItem`.
-//!
-/// Маркеры, которые встраиваются в текст вместо `#src(...)`. Любая
-/// последовательность ASCII-латиницы, не встречающаяся в нормальном
-/// русском тексте ВКР, подходит — `zz…zz` совпадает с Python-вариантом.
+//! 1. `#src(<src-key1>, <src-key2>, ...)`: custom citation macro evaluated lazily via `context`.
+//!    Replacing calls with ASCII sentinel markers (`CITE_OPEN`/`CITE_CLOSE`) before eval lets
+//!    [`crate::converter`] expand them into `Run::CiteGroup` afterward.
+//! 2. `#bibitem("key", [body])`: bibliography declarations extracted before eval into
+//!    `Vec<RawBibItem>` so `lib::compile` can splice explicit `Block::BibItem` blocks into IR.
+
+/// Sentinel delimiters injected in place of `#src(...)` prior to `typst-eval`.
 pub const CITE_OPEN: &str = "zzCITEMARKzz";
 pub const CITE_CLOSE: &str = "zzCITEENDzz";
 
-/// Один пункт библиографии, извлечённый из исходника.
+/// Single bibliography item extracted from source.
 #[derive(Debug, Clone)]
 pub struct RawBibItem {
-    /// Ключ без префикса `src-` (так как Typst-метка `<src-fz-196>`
-    /// отображается на ключ `fz-196`).
+    /// Key without leading `src-` prefix (e.g. `<src-k1>` maps to `"src-k1"` or `"k1"`).
     pub key: String,
-    /// Сырой Typst-текст body — будет вновь обёрнут в `#bibitem(...)`
-    /// при добавлении в конец документа, но фактически разворачивается
-    /// в свой `Block::BibItem` в IR.
+    /// Raw Typst body markup converted into `Block::BibItem` in IR.
     pub body: String,
 }
 
-/// Результат препроцессинга одного файла.
+/// Output of preprocessing one Typst source file.
 pub struct PreppedSource {
     pub text: String,
     pub bibitems: Vec<RawBibItem>,
 }
 
-/// Применить оба преобразования.
+/// Run both preprocessing passes on `source`.
 pub fn preprocess(source: &str) -> PreppedSource {
     let (text, bibitems) = extract_bibitems(source);
     let text = replace_citations(&text);

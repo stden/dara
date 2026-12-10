@@ -14,8 +14,8 @@ mod tests {
 
     #[test]
     fn citation_strips_redundant_src_prefix() {
-        // ссылка может писаться как `<src-x>` или (теоретически) `<x>` —
-        // префикс должен унифицироваться к `src-x`.
+        // A reference may be written as `<src-x>` or (theoretically) `<x>` —
+        // the prefix should normalize to `src-x`.
         let s = "#src(<x>)";
         let out = replace_citations(s);
         assert!(out.contains("src-x"), "got: {out}");

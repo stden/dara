@@ -30,7 +30,7 @@ fn doc_rels(b: &Builder) -> String {
     out
 }
 
-// ─── Статические части пакета ────────────────────────────────────────────
+// ─── Static OOXML package parts ──────────────────────────────────────────
 
 const CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -60,18 +60,10 @@ const ROOT_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"
   <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>
 </Relationships>"#;
 
-// `updateFields=false` запрещает Word показывать при открытии модальный
-// диалог «This document contains fields that may refer to other files».
-// TOC/PAGEREF остаются обычными полями: если документ правили вручную,
-// пользователь может пересчитать их через F9. `mathPr` — глобальные
-// настройки OMML: шрифт Cambria Math и расположение пределов как в Word
-// по умолчанию.
-// Порядок child-элементов w:settings зафиксирован в CT_Settings:
-// defaultTabStop → characterSpacingControl → updateFields → mathPr →
-// themeFontLang → decimalSymbol → listSeparator. Любая перестановка →
-// Sch_UnexpectedElementContentExpectingComplex.
-// themeFontLang=ru-RU задаёт язык проверки правописания на уровне документа,
-// чтобы Word/Excel/PowerPoint проверяли весь текст по-русски.
+// `updateFields=false` prevents Word from prompting about external field updates on open,
+// while leaving TOC/PAGEREF fields updatable via F9. `mathPr` configures Cambria Math
+// defaults. Element ordering inside `w:settings` follows `CT_Settings` strictly.
+// `themeFontLang=ru-RU` sets document-wide spellcheck language.
 const SETTINGS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
             xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
@@ -94,9 +86,7 @@ const SETTINGS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="y
   <w:listSeparator w:val=";"/>
 </w:settings>"#;
 
-/// `docProps/core.xml` — Dublin Core свойства, которые Word показывает в
-/// File → Properties → Summary. Дата создания фиксируется на момент
-/// сборки в формате `xsd:dateTime` (RFC 3339).
+/// Emit `docProps/core.xml` with Dublin Core summary fields and RFC 3339 build timestamp.
 fn core_props_xml(meta: &DocMetadata) -> String {
     let title = meta.title.clone().unwrap_or_default();
     let author = meta.author.clone().unwrap_or_default();
@@ -146,9 +136,7 @@ fn format_utc_iso8601(parts: Option<(i32, u8, u8, u8, u8, u8)>) -> String {
     }
 }
 
-/// `docProps/app.xml` — расширенные свойства. Word ожидает хотя бы поле
-/// `Application`, иначе показывает «Unknown application». Ставим имя
-/// нашего CLI и его версию.
+/// Extended properties (`docProps/app.xml`) identifying the generator application and version.
 const APP_PROPS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"
             xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">
@@ -172,11 +160,7 @@ const HEADER_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes
   </w:p>
 </w:hdr>"#;
 
-// Нижний колонтитул: один центрированный абзац с PAGE-полем.
-// При сквозной нумерации листов на титульном листе
-// номер не печатается (это решается уровнем выше — `<w:titlePg/>`
-// добавляется вручную, если у диплома есть отдельный титульник; пока
-// оставляем нумерацию на всех листах, что совпадает с Python-версией).
+// Default page footer: centered paragraph with a Word `PAGE` field.
 const FOOTER_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:p>
@@ -193,8 +177,7 @@ const FOOTER_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes
   </w:p>
 </w:ftr>"#;
 
-// Пустой подвал для титульного листа. Один пустой абзац — Word не
-// обнуляет нумерацию, но ничего не печатает на первой странице.
+// Blank first-page footer so page 1 suppresses the visible page number without resetting numbering.
 const FOOTER_FIRST_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:p>

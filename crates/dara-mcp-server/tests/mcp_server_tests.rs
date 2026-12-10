@@ -240,6 +240,20 @@ fn protocol_types_newtypes_and_builder_validation_work() {
 
 #[tokio::test]
 async fn streamable_http_mcp_lifecycle_batch_resources_prompts_and_errors() {
+    struct NoopLog;
+    impl tracing::log::Log for NoopLog {
+        fn enabled(&self, _metadata: &tracing::log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, record: &tracing::log::Record<'_>) {
+            let _ = record.args().to_string();
+        }
+        fn flush(&self) {}
+    }
+    static NOOP_LOG: NoopLog = NoopLog;
+    let _ = tracing::log::set_logger(&NOOP_LOG);
+    tracing::log::set_max_level(tracing::log::LevelFilter::Trace);
+
     let info = McpServerInfo::try_new("acme-mcp", "Acme MCP", "0.1.0")
         .unwrap()
         .with_instructions("Follow Acme guidelines.")
@@ -621,38 +635,7 @@ async fn streamable_http_mcp_lifecycle_batch_resources_prompts_and_errors() {
         fn enter(&self, _span: &tracing::span::Id) {}
         fn exit(&self, _span: &tracing::span::Id) {}
     }
-    struct NoopLog;
-    impl tracing::log::Log for NoopLog {
-        fn enabled(&self, _metadata: &tracing::log::Metadata<'_>) -> bool {
-            true
-        }
-        fn log(&self, _record: &tracing::log::Record<'_>) {}
-        fn flush(&self) {}
-    }
-    static NOOP_LOG: NoopLog = NoopLog;
-
-    let _ = tracing::log::set_logger(&NOOP_LOG);
-    tracing::log::set_max_level(tracing::log::LevelFilter::Trace);
-    let no_sub = tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::default());
-    let notif_batch_log = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/mcp")
-                .body(Body::from(
-                    json!([{ "jsonrpc": "2.0", "method": "notifications/initialized" }])
-                        .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(notif_batch_log.status(), StatusCode::ACCEPTED);
-    drop(no_sub);
-    tracing::log::set_max_level(tracing::log::LevelFilter::Off);
-
-    let _trace_guard = tracing::subscriber::set_default(TraceAll);
+    let _ = tracing::subscriber::set_global_default(TraceAll);
 
     let notif_batch = app
         .oneshot(

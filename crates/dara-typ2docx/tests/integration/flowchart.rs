@@ -1,12 +1,12 @@
-// Блок-схема Typst → нативные шейпы Word.
+// Typst flowchart -> native Word shapes.
 //
-// Сценарий: маленький документ с двумя узлами и одной связью, обёрнутый
-// в `#figure(..., caption: [...], kind: image)`, должен дать в
+// Scenario: a small document with two nodes and one edge, wrapped in
+// `#figure(..., caption: [...], kind: image)`, should emit in
 // `word/document.xml`:
-//  * `<wpg:wgp ...>` группу;
-//  * пресет-геометрии узлов (`prst="rect"`, `prst="diamond"`);
-//  * соединительную линию `straightConnector1` со стрелкой;
-//  * подпись «Рисунок 1 – …» (через обычный figure-кэпшен).
+//  * a `<wpg:wgp ...>` group;
+//  * node preset geometries (`prst="rect"`, `prst="diamond"`);
+//  * a `straightConnector1` connector line with an arrowhead;
+//  * figure caption in standard "Figure 1 - ..." format (via normal figure caption handling).
 
 #[test]
 fn flowchart_emits_native_drawingml_shapes() {
@@ -29,16 +29,16 @@ fn flowchart_emits_native_drawingml_shapes() {
     let docx = compile_src(source);
     let xml = read_document_xml(&docx);
 
-    // Группа шейпов.
+    // Shape group.
     assert!(
         xml.contains("<wpg:wgp"),
         "должна быть группа wpg:wgp, нашлось:\n{xml}"
     );
-    // Базовые пресет-геометрии: rect (узел b), diamond (узел c), ellipse (a, d).
+    // Base preset geometries: rect (node b), diamond (node c), ellipse (a, d).
     assert!(xml.contains("prst=\"rect\""), "ожидаем rect (узел b)");
     assert!(xml.contains("prst=\"diamond\""), "ожидаем diamond (узел c)");
     assert!(xml.contains("prst=\"ellipse\""), "ожидаем ellipse (a, d)");
-    // Стрелка-коннектор.
+    // Connector arrow.
     assert!(
         xml.contains("prst=\"straightConnector1\""),
         "ожидаем straightConnector1 для рёбер"
@@ -47,16 +47,16 @@ fn flowchart_emits_native_drawingml_shapes() {
         xml.contains("<a:tailEnd type=\"triangle\""),
         "стрелка должна иметь треугольный наконечник"
     );
-    // Подписи узлов попали в txbxContent.
+    // Node labels end up in txbxContent.
     assert!(xml.contains("Старт"), "подпись узла «Старт» не найдена");
     assert!(xml.contains("Готово?"), "подпись узла «Готово?» не найдена");
-    // Подпись на ребре «да».
+    // Edge label on the decision branch.
     assert!(xml.contains(">да<"), "подпись на ребре «да» не найдена");
 }
 
 #[test]
 fn flowchart_metadata_without_our_kind_is_ignored() {
-    // `metadata("просто строка")` не должна порождать flowchart-блок.
+    // Arbitrary string metadata must not emit a flowchart block.
     let source = r#"
 #metadata("просто строка")
 Текст после.

@@ -1,11 +1,11 @@
-// ── Компиляция формул Typst → DOCX ───────────────────────────────────────
+// ── Compiling Typst formulas -> DOCX ─────────────────────────────────────
 //
-// Покрытие конструкций Typst-математики на сквозном пайплайне (typst-eval →
-// walker → document_builder). Юнит-тесты OMML по узлам — в
-// `src/math_handler/tests.rs`; здесь проверяем, что реальный Typst-источник
-// доходит до `word/document.xml` с ожидаемыми OMML- и текстовыми слоями.
+// End-to-end coverage of Typst math constructs across the pipeline
+// (`typst-eval` -> walker -> `document_builder`). Node-level OMML unit tests
+// live in `src/math_handler/tests.rs`; here we verify that real Typst source
+// reaches `word/document.xml` with the expected OMML and text layers.
 
-// ── Дроби ────────────────────────────────────────────────────────────────
+// ── Fractions ────────────────────────────────────────────────────────────
 
 #[test]
 fn inline_fraction_emits_omml_frac() {
@@ -59,7 +59,7 @@ fn fraction_with_sum_in_denominator_emits_omml() {
     );
 }
 
-// ── Корни ────────────────────────────────────────────────────────────────
+// ── Roots ────────────────────────────────────────────────────────────────
 
 #[test]
 fn inline_sqrt_emits_rad_with_hidden_degree() {
@@ -101,7 +101,7 @@ fn inline_nth_root_emits_rad_without_hidden_degree() {
     );
 }
 
-// ── Греческие буквы и символы из symbol_lookup ───────────────────────────
+// ── Greek letters and symbols from symbol_lookup ─────────────────────────
 
 #[test]
 fn greek_letters_render_as_unicode_in_omml() {
@@ -143,12 +143,12 @@ fn sum_operator_renders_as_unicode_sigma() {
     );
 }
 
-// ── Имена функций — прямой шрифт ─────────────────────────────────────────
+// ── Function names — upright font ────────────────────────────────────────
 
 #[test]
 fn known_function_uses_upright_style_in_omml() {
-    // `op("sin")` гарантирует, что Typst отдаст TextElem с буквальной
-    // строкой «sin», которую classify_text распознает как функцию.
+    // `op("sin")` ensures Typst emits a TextElem with literal "sin",
+    // which `classify_text` recognizes as a function.
     let src = "Имеем $op(\"sin\")(x)$ в тексте.";
     let docx = compile_src(src);
     let xml = read_document_xml(&docx);
@@ -163,12 +163,12 @@ fn known_function_uses_upright_style_in_omml() {
     );
 }
 
-// Штрихи (PrimesElem) и lr()-разделители — конструкции Typst, которые
-// материализуются только на этапе layout. До них доходят юнит-тесты в
-// `src/math_handler/tests.rs` (Sym для prime, Delim для lr); интеграционный
-// pipeline через typst-eval до них не дотягивается.
+// Primes (`PrimesElem`) and `lr()` delimiters are Typst constructs that only
+// materialize during layout. Unit tests in `src/math_handler/tests.rs` cover
+// them (`Sym` for prime, `Delim` for `lr`); the `typst-eval` integration
+// pipeline stops before layout.
 
-// ── Нумерация нескольких выключных формул ────────────────────────────────
+// ── Numbering of multiple display equations ──────────────────────────────
 
 #[test]
 fn two_block_equations_get_sequential_numbers() {
@@ -194,7 +194,7 @@ fn block_equations_inside_chapter_use_chapter_dot_index() {
     );
 }
 
-// ── Ссылки на формулы (@label) ───────────────────────────────────────────
+// ── References to equations (@label) ─────────────────────────────────────
 
 #[test]
 fn ref_to_labeled_equation_resolves_to_parenthesized_number() {

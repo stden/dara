@@ -25,28 +25,28 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Скомпилировать проект Typst в .docx.
+    /// Compile a Typst project to `.docx`.
     Compile {
-        /// Путь к каталогу проекта (должен содержать корневой .typ).
+        /// Path to project directory containing the root `.typ` file.
         project_path: PathBuf,
 
-        /// Имя выходного файла. По умолчанию document.docx в каталоге проекта.
+        /// Output file path. Defaults to `document.docx` in the project directory.
         #[arg(short, long)]
         output: Option<PathBuf>,
 
-        /// Имя корневого файла внутри проекта.
+        /// Root entry filename inside the project.
         #[arg(long, default_value = "main.typ")]
         entry: String,
 
-        /// Готовый DOCX-эталон: записать его байты как результат компиляции.
+        /// Pre-built reference `.docx` whose bytes are emitted verbatim.
         #[arg(long)]
         reference_docx: Option<PathBuf>,
 
-        /// Бэкенд DOCX: manual (стабильный) или docx-rust (экспериментальный).
+        /// DOCX backend engine: `manual` (stable) or `docx-rust` (experimental).
         #[arg(long, default_value = "manual")]
         engine: typ2docx::DocxEngine,
 
-        /// Подробный вывод (INFO). Двойной флаг включает TRACE-уровень.
+        /// Enable INFO logging (repeat for TRACE).
         #[arg(short, long, action = clap::ArgAction::Count)]
         verbose: u8,
     },
@@ -76,7 +76,7 @@ fn main() -> Result<()> {
     }
 }
 
-/// Инициализировать env_logger. `0` → WARN, `1` → INFO, `≥2` → TRACE.
+/// Initialize `env_logger`: `0` -> WARN, `1` -> INFO, `>= 2` -> TRACE.
 fn init_logging(verbose: u8) {
     let level = match verbose {
         0 => "warn",

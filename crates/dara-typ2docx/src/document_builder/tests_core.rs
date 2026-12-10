@@ -60,8 +60,7 @@
         assert!(rels.contains("hyperlink"));
     }
 
-    // Регрессия C14: тело гиперссылки с Code/InlineMath не должно теряться —
-    // раньше эти варианты роняли, оставляя пустой <w:hyperlink></w:hyperlink>.
+    // Regression check: hyperlink bodies containing Code/InlineMath must not render empty `<w:hyperlink/>`.
     #[test]
     fn hyperlink_body_keeps_code_and_math_runs() {
         let doc = Document {

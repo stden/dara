@@ -392,7 +392,9 @@ async fn middleware_logging_and_bootstrap_runners_work() {
         fn enabled(&self, _metadata: &tracing::log::Metadata<'_>) -> bool {
             true
         }
-        fn log(&self, _record: &tracing::log::Record<'_>) {}
+        fn log(&self, record: &tracing::log::Record<'_>) {
+            let _ = record.args().to_string();
+        }
         fn flush(&self) {}
     }
     static NOOP_LOG: NoopLog = NoopLog;
@@ -403,7 +405,6 @@ async fn middleware_logging_and_bootstrap_runners_work() {
         .route("/ok", get(|| async { StatusCode::OK }))
         .route("/fail", get(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
         .layer(middleware::from_fn(log_requests));
-    let no_sub = tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::default());
     let _ = dara_service::panic_response(Box::new("silent panic"));
     assert_eq!(
         pre_trace_app
@@ -455,7 +456,6 @@ async fn middleware_logging_and_bootstrap_runners_work() {
     tokio::task::yield_now().await;
     let _ = tx_lb.send(());
     assert!(srv_lb.await.unwrap().is_ok());
-    drop(no_sub);
     tracing::log::set_max_level(tracing::log::LevelFilter::Off);
 
     init_tracing();

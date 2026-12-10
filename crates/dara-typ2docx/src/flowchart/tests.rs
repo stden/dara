@@ -231,7 +231,7 @@ fn metadata_parser_handles_english_keys_errors_edges_and_xml_escaping() {
     missing_nodes.insert("kind".into(), Value::Str(KIND_FLOWCHART.into()));
     assert!(flowchart_from_metadata_value(&Value::Dict(missing_nodes)).is_none());
 
-    // Fallback coordinate key `"y"` instead of `"строка"` / `"row"` (line 114)
+    // Fallback coordinate key `"y"` instead of localized / `"row"` key (line 114)
     let mut node_y = Dict::new();
     node_y.insert("id".into(), Value::Str("ny".into()));
     node_y.insert("y".into(), Value::Float(3.5));

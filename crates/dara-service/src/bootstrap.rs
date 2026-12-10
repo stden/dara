@@ -1,6 +1,6 @@
 //! TCP listener binding and graceful-shutdown Axum server runners.
 
-use std::{future::Future, io, net::SocketAddr};
+use std::{future::Future, io, net::SocketAddr, pin::Pin};
 
 use axum::Router;
 use dara_config::HttpServerConfig;
@@ -99,6 +99,14 @@ pub async fn serve_with_shutdown<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
+    serve_with_shutdown_boxed(app, bind, Box::pin(signal)).await
+}
+
+async fn serve_with_shutdown_boxed(
+    app: Router,
+    bind: &HttpBind,
+    signal: Pin<Box<dyn Future<Output = ()> + Send>>,
+) -> Result<(), BootstrapError> {
     let listener = bind_tcp_listener(bind).await?;
     info!(listener = ?listener, "HTTP server listening");
 
@@ -122,6 +130,14 @@ pub async fn serve_with_connect_info_and_shutdown<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
+    serve_with_connect_info_boxed(app, bind, Box::pin(signal)).await
+}
+
+async fn serve_with_connect_info_boxed(
+    app: Router,
+    bind: &HttpBind,
+    signal: Pin<Box<dyn Future<Output = ()> + Send>>,
+) -> Result<(), BootstrapError> {
     let listener = bind_tcp_listener(bind).await?;
     info!(listener = ?listener, "HTTP server listening (with ConnectInfo)");
 
@@ -150,9 +166,18 @@ where
     F1: Future<Output = ()>,
     F2: Future<Output = ()>,
 {
-    tokio::select! {
-        () = ctrl_c => info!("SIGINT received, starting graceful shutdown"),
-        () = terminate => info!("SIGTERM received, starting graceful shutdown"),
+    let is_sigint = tokio::select! {
+        () = ctrl_c => true,
+        () = terminate => false,
+    };
+    log_shutdown_kind(is_sigint);
+}
+
+fn log_shutdown_kind(is_sigint: bool) {
+    if is_sigint {
+        info!("SIGINT received, starting graceful shutdown");
+    } else {
+        info!("SIGTERM received, starting graceful shutdown");
     }
 }
 

@@ -367,6 +367,15 @@ async fn telegram_webhook_and_fanout_dispatcher_deliver_retry_and_handle_errors(
     }
     struct TraceAll;
     impl tracing::Subscriber for TraceAll {
+        fn register_callsite(
+            &self,
+            _metadata: &'static tracing::Metadata<'static>,
+        ) -> tracing::subscriber::Interest {
+            tracing::subscriber::Interest::sometimes()
+        }
+        fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
+            Some(tracing::level_filters::LevelFilter::TRACE)
+        }
         fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
             true
         }
@@ -388,26 +397,20 @@ async fn telegram_webhook_and_fanout_dispatcher_deliver_retry_and_handle_errors(
         fn enabled(&self, _metadata: &tracing::log::Metadata<'_>) -> bool {
             true
         }
-        fn log(&self, _record: &tracing::log::Record<'_>) {}
+        fn log(&self, record: &tracing::log::Record<'_>) {
+            let _ = record.args().to_string();
+        }
         fn flush(&self) {}
     }
     static NOOP_LOG: NoopLog = NoopLog;
 
     for use_tracing in [false, true] {
-        let _trace_guard = if use_tracing {
-            Some(tracing::subscriber::set_default(TraceAll))
+        if use_tracing {
+            let _ = tracing::subscriber::set_global_default(TraceAll);
         } else {
             let _ = tracing::log::set_logger(&NOOP_LOG);
             tracing::log::set_max_level(tracing::log::LevelFilter::Trace);
-            None
-        };
-        let _no_sub_guard = if use_tracing {
-            None
-        } else {
-            Some(tracing::subscriber::set_default(
-                tracing::subscriber::NoSubscriber::default(),
-            ))
-        };
+        }
 
         let gate = Arc::new(tokio::sync::Notify::new());
         let slow_done = Arc::new(tokio::sync::Notify::new());

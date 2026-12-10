@@ -13,14 +13,9 @@ pub fn walk_document(root: &Content) -> Document {
     doc
 }
 
-/// Разворачивает sentinel-токены `zzCITEMARKzz src-a,src-b zzCITEENDzz`,
-/// которые [`crate::prep`] оставил в Run::Text вместо реальных вызовов
-/// `#src(...)`. Каждый sentinel превращается в `Run::CiteGroup`.
-///
-/// Реализация — простой двухфазный сплит по строке. Не разносит sentinel'ы,
-/// разрезанные между двумя соседними текстовыми runs (такого случая в
-/// нашем препроцессинге не возникает — он работает на сыром тексте до
-/// разбора Typst).
+/// Expand sentinel tokens `zzCITEMARKzz src-a,src-b zzCITEENDzz` left by
+/// [`crate::prep`] into `Run::CiteGroup`. Uses simple string splitting assuming
+/// preprocessing emits complete sentinel pairs before Typst parsing.
 fn expand_cite_sentinels(doc: &mut Document) {
     for block in &mut doc.blocks {
         match block {
@@ -80,8 +75,7 @@ fn expand_runs(runs: &mut Vec<Run>) {
                     matches!(r, Run::Text { text, .. } if text.contains(crate::prep::CITE_OPEN))
                 }) =>
             {
-                // sentinel'ы внутри гиперссылок — экзотика, но обрабатываем
-                // на всякий случай.
+                // Edge case: sentinels nested inside hyperlinks.
                 let mut clone = body.clone();
                 expand_runs(&mut clone);
                 Some(vec![Run::Hyperlink {
@@ -137,11 +131,8 @@ fn mark_appendix_headings(doc: &mut Document) {
                 continue;
             }
 
-            // Любой level-1 заголовок ПОСЛЕ «ПРИЛОЖЕНИЯ» (кроме самого
-            // «ПРИЛОЖЕНИЯ»), не являющийся «Приложение X», означает
-            // секцию-после-приложений (например, авторские образцы или
-            // отдельный раздел). Если этот режим не сбросить, последующие
-            // level-2 заголовки будут ошибочно превращены в «Приложение N».
+            // Any level-1 heading after the Appendices heading (that does not start with
+            // an appendix prefix) ends appendix mode so later sections are not misnumbered.
             if in_appendices && level == 1 && !text.trim().starts_with("Приложение") {
                 in_appendices = false;
             }
@@ -321,9 +312,8 @@ fn push_trimmed_run_part(out: &mut Vec<Vec<Run>>, current: &mut Vec<Run>) {
     }
 }
 
-/// Разрезать строку с sentinel'ами на чередующиеся `Run::Text` и
-/// `Run::CiteGroup`. Если sentinel закрыт некорректно — оставляем как
-/// обычный текст (лучше показать «zzCITEMARKzz…», чем потерять контент).
+/// Split a string containing citation sentinels into alternating `Run::Text` and
+/// `Run::CiteGroup` runs. Unclosed sentinels are preserved verbatim as plain text.
 fn split_text_for_cites(text: &str, style: TextStyle, size: Option<u32>) -> Vec<Run> {
     let open = crate::prep::CITE_OPEN;
     let close = crate::prep::CITE_CLOSE;
@@ -367,14 +357,8 @@ fn split_text_for_cites(text: &str, style: TextStyle, size: Option<u32>) -> Vec<
     out
 }
 
-/// Прописать каждому заголовку, у которого нет явной Typst-метки, синтетическую
-/// (`vvedenie`, `chapter_1`, `para_1_2`, …). Метки нужны TOC-полю — без них
-/// записи оглавления не могут быть гиперссылками и не получают PAGEREF
-/// (Word при F9 заменит на нормальные `_Toc…`-bookmark’и, но до первого
-/// обновления записи СОДЕРЖАНИЯ выглядят как обычный текст).
-///
-/// Имя синтетической метки повторяет соглашение Python-пайплайна
-/// (`tools/typst2docx`), чтобы выходные DOCX-файлы были взаимозаменяемы.
+/// Assign synthetic labels (`vvedenie`, `chapter_1`, `para_1_2`, ...) to headings
+/// lacking explicit Typst labels so TOC hyperlinks and PAGEREF targets work.
 fn synthesize_heading_labels(doc: &mut Document) {
     let mut chapter: u32 = 0;
     let mut section: u32 = 0;
@@ -387,7 +371,7 @@ fn synthesize_heading_labels(doc: &mut Document) {
         } = block
         {
             if label.is_some() {
-                // У главы есть явная метка — обновим только счётчики.
+                // Heading already has an explicit label; only advance counters.
                 if *level == 1 && *numbered {
                     chapter += 1;
                     section = 0;
@@ -417,9 +401,7 @@ fn synthesize_heading_labels(doc: &mut Document) {
     }
 }
 
-/// Перевод стандартных «служебных» заголовков ВКР в латинский bookmark-id.
-/// Делегирует `ServiceHeadingKind::bookmark_slug` (helpers.rs): один
-/// источник истины для набора служебных заголовков и их идентификаторов.
+/// Map standard unnumbered service headings to ASCII bookmark identifiers via `ServiceHeadingKind`.
 fn service_heading_slug(text: &str) -> Option<String> {
     ServiceHeadingKind::from_text(text)
         .and_then(ServiceHeadingKind::bookmark_slug)

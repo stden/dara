@@ -1,44 +1,36 @@
-//! Доменная модель таблицы ВКР и (поэтапно) генератор DOCX-разметки.
-//!
-//! Сейчас в модуле: типы (`Table`, `ColSpec`, `Row`, `Cell`) и чистая
-//! логика расчёта ширин столбцов (`resolve_widths`). Строка номеров
-//! столбцов, авторазбивка длинных таблиц и генератор XML
-//! `Table::to_docx_xml` добавляются следующими задачами.
+//! Domain model for structured tables, column-width resolution, and OOXML table emission.
 
 use crate::ir::{Align, Run};
 
-/// Полезная ширина текстового поля портретного листа, twips.
-/// Лист A4 11906 минус левое поле 1701 и правое 567.
+/// Usable text width on portrait A4 in twips (`11906 - 1701 left - 567 right`).
 pub const PORTRAIT_USABLE: u32 = 9638;
-/// То же для альбомной ориентации: лист 16838 минус те же поля.
+/// Usable text width on landscape A4 in twips (`16838 - 1701 - 567`).
 pub const LANDSCAPE_USABLE: u32 = 14570;
-/// Средняя ширина знака Times New Roman 9 пт в табличном стиле, twips.
+/// Average character width in twips for 9 pt Times New Roman table text.
 const CHAR_TWIPS: u32 = 90;
-/// Высота одной табличной строки при компактном одинарном интервале, twips.
+/// Single-spaced compact table row height in twips.
 const LINE_TWIPS: u32 = 240;
-/// Бюджет высоты страницы под строки таблицы, twips (лист минус поля
-/// и место под подпись).
+/// Vertical page height budget allocated to table body/header rows in twips.
 const PAGE_BUDGET: u32 = 13000;
-/// Потолок ширины Auto-столбца, twips — чтобы один столбец не занял
-/// всю строку.
+/// Upper bound on an `Auto` column width in twips so one column cannot starve others.
 const AUTO_CAP: u32 = 5000;
-/// Минимальная ширина столбца, twips.
+/// Minimum column width in twips.
 const MIN_COL: u32 = 720;
-/// Горизонтальный внутренний отступ ячейки для компактных таблиц, twips.
+/// Left/right horizontal cell margin for compact tables in twips.
 const TABLE_CELL_HORIZONTAL_MARGIN: u32 = 60;
 
-/// Ширина столбца в терминах Typst `columns:`.
+/// Column width constraint from Typst `columns:`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ColSpec {
-    /// Абсолютная ширина в twips (Typst `Rel`/`Abs`).
+    /// Fixed width in twips (Typst `Rel`/`Abs`).
     Fixed(u32),
-    /// Доля свободного места (Typst `Nfr`).
+    /// Fractional share of remaining space (Typst `Nfr`).
     Fraction(f32),
-    /// По содержимому (Typst `auto`).
+    /// Content-based automatic width (Typst `auto`).
     Auto,
 }
 
-/// Есть ли у таблицы строка заголовка в исходной DSL-модели.
+/// Whether the source table defines a header row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableHeader {
     Present,
@@ -51,7 +43,7 @@ impl TableHeader {
     }
 }
 
-/// Политика отображения границ таблицы.
+/// Table border visibility policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableBorders {
     Visible,
@@ -67,7 +59,7 @@ impl TableBorders {
     }
 }
 
-/// Роль строки внутри таблицы.
+/// Role of a row inside a table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableRowKind {
     Header,
@@ -75,46 +67,43 @@ pub enum TableRowKind {
     Numbering,
 }
 
-/// Ячейка таблицы.
+/// Table cell.
 #[derive(Debug, Clone)]
 pub struct Cell {
     pub runs: Vec<Run>,
     pub align: Align,
 }
 
-/// Строка таблицы.
+/// Table row.
 #[derive(Debug, Clone)]
 pub struct Row {
     pub cells: Vec<Cell>,
-    /// Шапка и служебная строка номеров столбцов «1 2 3 …» отличаются
-    /// от обычного тела.
+    /// Distinguishes header and column-numbering (`1 2 3 ...`) rows from body rows.
     pub kind: TableRowKind,
 }
 
-/// Таблица ВКР целиком.
+/// High-level table model supporting multi-page splitting and landscape detection.
 pub struct Table {
-    /// Номер таблицы («3.2») — для подписи «Окончание табл. 3.2».
+    /// Table number (e.g. `"3.2"`) used on continuation labels.
     pub number: String,
-    /// Спецификации столбцов слева направо.
+    /// Left-to-right column specifications.
     pub columns: Vec<ColSpec>,
-    /// Строки шапки (обычно одна).
+    /// Header rows (typically one).
     pub header: Vec<Row>,
-    /// Строки тела.
+    /// Body rows.
     pub body: Vec<Row>,
-    /// Рисовать ли видимые границы.
+    /// Border visibility policy.
     pub borders: TableBorders,
 }
 
-/// Положение части длинной таблицы.
+/// Position of a page-split table fragment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TablePartKind {
     First,
     Continuation,
 }
 
-/// Часть таблицы — то, что целиком помещается на одну страницу.
-/// Вторая и далее части получают подпись «Окончание табл. X.Y» и
-/// повторяют шапку.
+/// Single page-sized table chunk; continuation parts repeat headers and carry continuation labels.
 #[derive(Debug, Clone)]
 pub struct TablePart {
     pub rows: Vec<Row>,

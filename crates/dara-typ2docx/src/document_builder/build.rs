@@ -1,15 +1,12 @@
-/// Совместимая обёртка: сборка без проходом нумерации (тесты, простые случаи).
+/// Compatibility wrapper without precomputed numbering (used in tests/simple cases).
 pub fn build_docx(doc: &Document) -> Result<Vec<u8>> {
     build_docx_with_state(doc, &NumberingState::default())
 }
 
-/// Сборка с метаданными (использует `lib::compile`). Тесты могут вызывать
-/// `build_docx_with_state`, чтобы не тащить пустой `DocMetadata`.
+/// Build `.docx` with explicit [`NumberingState`], [`DocMetadata`], and optional [`crate::converter::LayoutInfo`].
 ///
-/// `layout` — карта `label → номер страницы` из `typst::compile`.
-/// `None` означает «PAGEREF выйдет с cached '1'» (понадобится F9 или
-/// LibreOffice). `Some` — TOC уже содержит реальные номера; можно
-/// пропустить `update_docx_fields.py` в build.sh.
+/// When `layout` is `None`, TOC `PAGEREF` fields emit cached `"1"`; when `Some`,
+/// real page numbers are populated immediately without post-processing.
 pub fn build_docx_full(
     doc: &Document,
     state: &NumberingState,
@@ -19,7 +16,7 @@ pub fn build_docx_full(
     build_docx_inner(doc, state, metadata, layout)
 }
 
-/// Полноценная сборка с уже посчитанным `NumberingState`.
+/// Full build using precomputed [`NumberingState`] and default metadata.
 pub fn build_docx_with_state(doc: &Document, state: &NumberingState) -> Result<Vec<u8>> {
     build_docx_inner(doc, state, &DocMetadata::default(), None)
 }
@@ -41,10 +38,8 @@ pub(crate) fn build_docx_to_writer<W: std::io::Write + std::io::Seek>(
     layout: Option<&crate::converter::LayoutInfo>,
     writer: W,
 ) -> Result<W> {
-    // TOC собираем тут, а не лениво в `write_toc`, потому что Builder читает
-    // запись отдельно от документа (и поскольку оглавление обычно стоит
-    // *перед* основными главами, к моменту его рендеринга остальные блоки
-    // ещё не пройдены).
+    // Collect TOC entries upfront because the TOC usually precedes the chapters
+    // whose headings/pages are emitted later in `build_document_xml`.
     let toc_entries = collect_toc_entries(doc, state, layout);
     let mut b = Builder::new(state, toc_entries);
     let body_xml = build_document_xml(doc, &mut b);
@@ -56,7 +51,7 @@ pub(crate) fn build_docx_to_writer<W: std::io::Write + std::io::Seek>(
     let stored_opts =
         SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
 
-    // footer2.xml — пустой подвал для титульного листа (sectPr <w:titlePg/>).
+    // `footer2.xml` provides an empty first-page footer for `<w:titlePg/>`.
     let xml_parts: [(&str, &str); 13] = [
         ("[Content_Types].xml", CONTENT_TYPES),
         ("_rels/.rels", ROOT_RELS),
@@ -107,8 +102,7 @@ fn write_part<W: std::io::Write + std::io::Seek>(
     opts: SimpleFileOptions,
 ) -> Result<()> {
     zip.start_file(name, opts)?;
-    std::io::Write::write_all(zip, data.as_bytes())?;
-    Ok(())
+    std::io::Write::write_all(zip, data.as_bytes()).map_err(anyhow::Error::from)
 }
 
 // ─── document.xml ────────────────────────────────────────────────────────
@@ -134,9 +128,8 @@ fn section_properties_xml(orientation: SectionOrientation, title_page: bool) -> 
                w:header=\"0\" w:footer=\"680\" w:gutter=\"0\"/>",
         ),
         SectionOrientation::Landscape => s.push_str(
-            // В альбомной секции Word хранит поля в координатах
-            // повернутого листа: левое/правое поля становятся верхним
-            // и нижним значениями pgMar.
+            // Word stores landscape section margins in rotated page coordinates
+            // (left/right margins become top/bottom `pgMar` attributes).
             "<w:pgSz w:w=\"16838\" w:h=\"11906\" w:orient=\"landscape\"/>\
              <w:pgMar w:top=\"1701\" w:right=\"1134\" w:bottom=\"567\" w:left=\"1134\" \
                w:header=\"708\" w:footer=\"708\" w:gutter=\"0\"/>",
@@ -170,15 +163,8 @@ fn build_document_xml(doc: &Document, b: &mut Builder) -> String {
         write_block(&mut s, block, b);
     }
 
-    // Финальный sectPr — A4 и поля (верх 20 мм, правое 10 мм,
-    // низ 20 мм, левое 30 мм). Пустые headerReference сохраняют расстояние
-    // до верхнего колонтитула после пересчёта в Word/LibreOffice, как печатных документах. `footerReference w:type="default"` → нумерация страниц
-    // через PAGE-поле в footer1.xml.
-    // `footerReference w:type="first"` + `titlePg` → пустой footer2.xml на
-    // первой странице (на титуле номер не печатается).
-    // Порядок child-элементов sectPr фиксирован (CT_SectPr):
-    // headerReference → footerReference → pgSz → pgMar → cols → titlePg
-    // → docGrid.
+    // Final portrait `sectPr` (A4 with 20mm top/bottom, 30mm left, 10mm right margins);
+    // child order follows `CT_SectPr`: headerReference -> footerReference -> pgSz -> pgMar -> cols -> titlePg -> docGrid.
     s.push_str(&section_properties_xml(
         SectionOrientation::Portrait,
         !b.has_section_breaks,

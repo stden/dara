@@ -1,6 +1,6 @@
-//! typ2docx — Typst → .docx с настоящими OMML-формулами.
+//! typ2docx — Typst to `.docx` compiler with editable OMML math formulas.
 //!
-//! Публичный API:
+//! Public API:
 //! ```no_run
 //! let artifacts = typ2docx::compile(typ2docx::CompileOptions {
 //!     project_root: "path/to/project".into(),
@@ -14,13 +14,13 @@
 //! ```
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
-// Compile-time щиты: эти классы ошибок — ошибка сборки, не warning.
-//   * unused_must_use            — потерянный Result/итератор без .collect().
-//   * rust_2018_idioms           — старые `extern crate`, неявные lifetimes.
-//   * unsafe_op_in_unsafe_fn     — unsafe-операция требует явного `unsafe {}`.
-//   * clippy::sliced_string_as_bytes — срез `text[..n]` не на границе UTF-8.
-// `cast_possible_truncation` НЕ деним: десятки легитимных u32→u8/i64→u32;
-// предпочитаем узкий локальный `#[allow]` глобальному deny с шумом.
+// Compile-time guards: these lint classes fail the build rather than emitting warnings.
+//   * unused_must_use                — dropped Result or uncollected iterator.
+//   * rust_2018_idioms               — legacy `extern crate` or elided lifetimes.
+//   * unsafe_op_in_unsafe_fn         — unsafe ops require explicit `unsafe {}` blocks.
+//   * clippy::sliced_string_as_bytes — slicing `text[..n]` not guaranteed on UTF-8 boundaries.
+// `cast_possible_truncation` is intentionally NOT denied globally due to many
+// intentional u32->u8 / i64->u32 conversions; prefer narrow local `#[allow]`s.
 #![deny(
     unused_must_use,
     rust_2018_idioms,
@@ -45,14 +45,12 @@ pub mod tables;
 pub mod toc;
 pub mod world;
 
-/// Какой бэкенд использовать для генерации .docx.
+/// Backend engine used for `.docx` generation.
 ///
-/// `Manual` — текущий ручной эмиттер (`document_builder.rs`),
-/// проверенный нормоконтролем 5-07 и .NET-линтером.
+/// `Manual` — hand-written OOXML emitter (`document_builder.rs`) with full block support.
 ///
-/// `DocxRust` — новый путь через крейт `docx-rust`. Постепенно догоняет
-/// функциональность Manual; пока поддерживает не все блоки. Чтобы
-/// переключиться, используется флаг CLI `--engine docx-rust`.
+/// `DocxRust` — newer `docx-rust` backend gradually catching up with `Manual`;
+/// select it with CLI flag `--engine docx-rust`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DocxEngine {
     #[default]
@@ -74,27 +72,24 @@ impl std::str::FromStr for DocxEngine {
     }
 }
 
-/// Аргументы компиляции.
+/// Compilation options.
 #[derive(Debug, Clone)]
 pub struct CompileOptions {
-    /// Корневой каталог проекта Typst (для разрешения относительных путей и
-    /// `#include "..."`).
+    /// Root directory of the Typst project (used to resolve relative paths and `#include "..."`).
     pub project_root: PathBuf,
-    /// Файл-точка входа (обычно `main.typ` внутри project_root).
+    /// Entry-point `.typ` file (typically `main.typ` inside `project_root`).
     pub entry: PathBuf,
-    /// Готовый DOCX-эталон для режима точного воспроизведения. Относительный
-    /// путь разрешается от `project_root`; байты возвращаются без перепаковки.
+    /// Pre-built reference `.docx` for exact reproduction mode. Relative paths are
+    /// resolved against `project_root`; bytes are returned verbatim without repacking.
     pub reference_docx: Option<PathBuf>,
-    /// Какой бэкенд эмитить .docx (по умолчанию — `Manual`, ручной XML).
+    /// Backend used to emit `.docx` (defaults to `Manual`, hand-written OOXML).
     pub engine: DocxEngine,
-    /// Метаданные для `docProps/{core,app,custom}.xml`. Если не заданы —
-    /// извлекаются из `#set document(...)` в entry-файле; если и оттуда
-    /// не получилось — берутся дефолты (`title="ВКР"`, `author=""`).
+    /// Metadata for `docProps/{core,app,custom}.xml`. Extracted from `#set document(...)`
+    /// in the entry file when unset; otherwise falls back to defaults.
     pub metadata: DocMetadata,
 }
 
-/// Метаданные документа для docProps. Минимальный набор Dublin Core,
-/// который Word показывает в File → Properties.
+/// Document metadata for `docProps`: minimal Dublin Core fields shown by Word in File -> Properties.
 #[derive(Debug, Clone, Default)]
 pub struct DocMetadata {
     pub title: Option<String>,
@@ -103,16 +98,16 @@ pub struct DocMetadata {
     pub keywords: Vec<String>,
 }
 
-/// Результаты компиляции.
+/// Compilation output artifacts.
 #[derive(Debug)]
 pub struct Artifacts {
-    /// Содержимое готового .docx.
+    /// Serialized `.docx` archive bytes.
     pub docx: Vec<u8>,
-    /// Предупреждения typst (сорс-диагностики severity=warning).
+    /// Typst compiler diagnostics with `severity=warning`.
     pub warnings: Vec<String>,
 }
 
-/// Главная точка входа: скомпилировать Typst-проект в IR и оформить в .docx.
+/// Main entry point: compile a Typst project into IR and emit a `.docx` archive.
 pub fn compile(opts: CompileOptions) -> Result<Artifacts> {
     if let Some(reference_docx) = &opts.reference_docx {
         let path = resolve_reference_docx(&opts.project_root, reference_docx);
@@ -124,37 +119,34 @@ pub fn compile(opts: CompileOptions) -> Result<Artifacts> {
         });
     }
 
-    // 1. Строим World, указывающий на корень проекта.
+    // 1. Build ProjectWorld rooted at `project_root`.
     world::ProjectWorld::new(&opts.project_root, &opts.entry)
         .and_then(|world| compile_with_world(world, opts))
 }
 
 fn compile_with_world(world: world::ProjectWorld, opts: CompileOptions) -> Result<Artifacts> {
-    // 2. Получаем Content-дерево (pre-layout) + layout-карту страниц.
+    // 2. Obtain the pre-layout Content tree plus the page-number layout map.
     let compiled = converter::compile_project(&world)
         .context("не удалось выполнить typst-eval / typst-compile")?;
 
-    // 3. Обходим Content → IR.
+    // 3. Walk Content -> IR.
     let mut document = converter::walk_document(&compiled.content);
 
-    // 3.4. Bibitem'ы извлечены препроцессингом исходников в `world.rs`.
-    // Превращаем их в `Block::BibItem` и докидываем в конец документа.
-    // На стадии вёрстки секция «СПИСОК ИСПОЛЬЗУЕМЫХ ИСТОЧНИКОВ» уже
-    // присутствует как обычный заголовок; bibitem'ы пристёгиваются
-    // следом, потому что в исходнике они шли сразу за этим заголовком.
+    // 3.4. `bibitem` entries were extracted during source preprocessing in `world.rs`.
+    // Convert them into `Block::BibItem` and splice them after the bibliography heading,
+    // matching their original position immediately below that heading.
     inject_bibitems(&mut document, &world);
 
-    // 3.5. Проход нумерации: счётчики глав/§/рисунков/таблиц/формул и
-    // карта меток label → resolved-text для @ref / [N].
+    // 3.5. Numbering pass: chapter/section/figure/table/equation counters and
+    // label -> resolved-text map for `@ref` and `[N]` citations.
     let numbering_state = numbering::assign_numbers(&mut document);
 
-    // 3.6. Заполняем недостающие поля метаданных из исходника. Регулярка
-    // справляется с типичной формой `#set document(title: "...", author: "...")`
-    // и с обращением к переменной (тогда возвращается имя переменной — лучше
-    // ничего, чем подставлять «thesis.title» в свойства файла).
+    // 3.6. Fill missing metadata fields from the entry source. The parser handles
+    // `#set document(title: "...", author: "...")` literals and ignores variable
+    // references so raw expressions like `thesis.title` do not leak into Word properties.
     let metadata = resolve_metadata(opts.metadata.clone(), &opts.entry);
 
-    // 4. IR → .docx (выбираем эмиттер по запрошенному бэкенду).
+    // 4. Emit IR -> `.docx` using the requested backend engine.
     let docx_res = match opts.engine {
         DocxEngine::Manual => document_builder::build_docx_full(
             &document,
@@ -179,13 +171,11 @@ fn resolve_reference_docx(
     }
 }
 
-/// Конвертировать сырые bibitem-записи из World в `Block::BibItem`-блоки и
-/// добавить их в IR. Сырое body — это Typst-разметка строки источника
-/// (вида `Alice A. *Statistics*. Acme Press, 2020.`); парсить её
-/// заново через typst-eval ради одного абзаца дорого, поэтому пока
-/// упрощаем: складываем body как один Run::Text, выкинув очевидные
-/// разметочные символы. Это даёт правильный список с номерами и
-/// закладками, хотя курсив/жирность внутри пункта может пропасть.
+/// Convert raw `bibitem` records from `ProjectWorld` into `Block::BibItem` blocks
+/// and insert them into the IR. Full re-evaluation via `typst-eval` per entry is
+/// expensive, so the body is normalized via `sanitize_bibitem_body` and split into
+/// plain text and hyperlink runs. This preserves numbering and bookmarks even though
+/// inline bold/italic styling inside bibliography items is stripped.
 fn inject_bibitems(doc: &mut ir::Document, world: &world::ProjectWorld) {
     use ir::{BibEntry, Block};
     let raws = world.bibitems();
@@ -230,18 +220,18 @@ fn runs_plain_text_for_heading(runs: &[ir::Run]) -> String {
     out
 }
 
-/// Минимальная очистка Typst-разметки body bibitem'а:
-///   * убираем `*…*` (жирность) и `_…_` (курсив) сохраняя содержимое;
-///   * убираем литеральные backslash-переносы и комментарии `//…`;
-///   * схлопываем повторные пробелы.
+/// Minimal Typst markup cleanup for a `bibitem` body:
+///   * strip `*...*` (bold) and `_..._` (italic) while keeping inner text;
+///   * drop literal backslash line-continuations and `//...` line comments;
+///   * collapse repeated whitespace.
 ///
-/// Не идеально, но достаточно для корректного вида списка источников.
+/// Simple, yet sufficient for clean bibliography formatting.
 fn sanitize_bibitem_body(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
     let mut chars = src.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '*' | '_' => continue, // курсив/жирность — выкидываем разметку
+            '*' | '_' => continue, // Strip bold/italic emphasis markers
             '/' if chars.peek() == Some(&'/') && !out.ends_with(':') => {
                 chars.next();
                 let rest = chars.clone().take_while(|&n| n != '\n').collect::<String>();
@@ -258,14 +248,14 @@ fn sanitize_bibitem_body(src: &str) -> String {
             }
             '\\' => {
                 match chars.peek() {
-                    // `\ ` в Typst = неразрывный пробел.
+                    // `\ ` in Typst represents a non-breaking space.
                     Some(&n) if n.is_whitespace() => {
                         out.push(' ');
                         chars.next();
                     }
-                    // Экранированные служебные символы Typst → литерал.
-                    // Без этого `\_` давал `\` + снятый ниже как разметка `_`,
-                    // и URL `services\_news` рендерился как `servicesnews`.
+                    // Escaped Typst punctuation -> literal character. Without this,
+                    // `\_` would emit `\` and have `_` stripped as italic markup above,
+                    // turning URLs like `services\_news` into `servicesnews`.
                     Some(&n) if matches!(n, '_' | '*' | '\\' | '#' | '`' | '[' | ']') => {
                         out.push(n);
                         chars.next();
@@ -279,10 +269,8 @@ fn sanitize_bibitem_body(src: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Сегмент тела bibitem'а: либо обычный текст, либо URL, который ушёл бы
-/// в `Run::Hyperlink`. Enum-результат вместо `(start, end, kind)`-кортежей
-/// исключает перепутывание границ при сборке runs
-/// (правило `feedback_rust_enum_maximalism`).
+/// Segment of a `bibitem` body: either plain text or a URL converted into `Run::Hyperlink`.
+/// Using an enum instead of `(start, end, kind)` index tuples prevents boundary mixups.
 enum BibSegment<'a> {
     Text(&'a str),
     Url(&'a str),
@@ -297,10 +285,9 @@ impl<'a> BibSegment<'a> {
     }
 }
 
-/// Разбивает очищенный текст bibitem'а на последовательность runs,
-/// выделяя URL'ы в `Run::Hyperlink`. Typst auto-link не срабатывает,
-/// потому что тело bibitem обходится через `sanitize_bibitem_body`
-/// помимо Typst-парсера. Здесь повторяем минимальную URL-логику.
+/// Split sanitized `bibitem` text into runs, promoting URLs to `Run::Hyperlink`.
+/// Typst auto-linking does not trigger here because `bibitem` bodies bypass the
+/// main Typst parser through `sanitize_bibitem_body`.
 fn split_bibitem_runs(text: &str) -> Vec<ir::Run> {
     let mut segments: Vec<BibSegment<'_>> = Vec::new();
     let mut text_start = 0usize;
@@ -311,8 +298,8 @@ fn split_bibitem_runs(text: &str) -> Vec<ir::Run> {
             iter.next();
             continue;
         }
-        // Конец URL: пробел или граничный знак; затем срезаем хвостовые
-        // пунктуационные символы (`.:!?`), которые почти никогда не часть URL.
+        // End of URL: whitespace or delimiter; then trim trailing punctuation
+        // (`.:!?`), which is rarely part of the URL itself.
         let raw_end = rest
             .char_indices()
             .find(|(_, c)| {
@@ -352,10 +339,9 @@ fn looks_like_journal_separator(rest: &str) -> bool {
         .is_some_and(|ch| ch.is_uppercase())
 }
 
-/// Заполнить пустые поля `DocMetadata` значениями из `#set document(...)` в
-/// entry-файле. Если значение — переменная (вида `thesis.title`),
-/// оставляем None: пусть лучше Word покажет «Untitled», чем сырое имя
-/// Typst-выражения.
+/// Populate empty `DocMetadata` fields from `#set document(...)` in the entry file.
+/// If a value is a variable reference (like `thesis.title`), leave it `None` so Word
+/// displays a blank/default title rather than the raw expression name.
 fn resolve_metadata(mut user: DocMetadata, entry: &std::path::Path) -> DocMetadata {
     if user.title.is_some() && user.author.is_some() {
         return user;
@@ -374,13 +360,12 @@ fn resolve_metadata(mut user: DocMetadata, entry: &std::path::Path) -> DocMetada
     user
 }
 
-/// Жирный, но прагматичный парсер `#set document(title: ..., author: ...)`.
-/// Возвращает HashMap имя → текст-аргумента (без кавычек, как пришло).
+/// Lightweight parser for `#set document(title: ..., author: ...)`.
+/// Returns a map from argument name to raw argument text (before unquoting).
 fn extract_set_document(src: &str) -> Option<std::collections::HashMap<&str, &str>> {
     let start = src.find("#set document(")?;
     let after = &src[start + "#set document(".len()..];
-    // Идём по символам, считаем уровни вложенности скобок — нужно, чтобы
-    // вызовы вида `author: (a, b)` не обрезались на первой запятой.
+    // Track nested parentheses so calls like `author: (a, b)` are not truncated at `,`.
     let mut depth = 0i32;
     let mut end = 0usize;
     for (i, c) in after.char_indices() {
@@ -424,8 +409,8 @@ fn extract_set_document(src: &str) -> Option<std::collections::HashMap<&str, &st
     Some(out)
 }
 
-/// Если значение похоже на строковый литерал (`"..."` или `[...]`) —
-/// извлечь содержимое; иначе вернуть None (это Typst-выражение).
+/// Extract inner string if `value` looks like a string or content literal (`"..."` or `[...]`);
+/// otherwise return `None` (it is an evaluated Typst expression).
 fn literal_string<'a>(value: Option<&'a &'a str>) -> Option<&'a str> {
     let v = value?.trim();
     if v.starts_with('"') && v.ends_with('"') && v.len() >= 2 {

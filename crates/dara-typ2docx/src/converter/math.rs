@@ -77,10 +77,9 @@ fn push_math(content: &Content, out: &mut Vec<MathNode>) {
                     body: Box::new(convert_math(&middle)),
                 });
             }
-            // Один элемент: открывающий/закрывающий разделитель не выделить —
-            // выводим содержимое как есть, не роняя структуру в plain_text().
+            // Single element: omit delimiter wrapper and emit content directly.
             [only] => out.push(convert_math(only)),
-            // Пустой lr() — ничего не выводим.
+            // Empty `lr()`: emit nothing.
             [] => {}
         }
         return;

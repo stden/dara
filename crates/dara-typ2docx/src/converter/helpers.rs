@@ -11,15 +11,8 @@ fn runs_plain_text(runs: &[Run]) -> String {
     out.trim().to_string()
 }
 
-/// Служебный заголовок ВКР по МУ 5-07: фиксированный набор из шести
-/// разделов. Enum (а не пары «строка ↔ slug» в двух местах) даёт
-/// exhaustive match: добавление нового служебного заголовка требует
-/// расширения этого типа, и компилятор подсказывает все сайты,
-/// где он используется (bookmark в TOC, эвристика «нумеровать ли»).
-///
-/// До рефакторинга список из шести значений дублировался в двух
-/// функциях (`is_service_heading` и `service_heading_slug`), и опечатка
-/// «ВЕДЕНИЕ» в одной не ловилась другой.
+/// Reserved service heading categories with exhaustive matching across
+/// bookmark slug lookup and unnumbered-heading heuristics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum ServiceHeadingKind {
     Contents,
@@ -43,8 +36,8 @@ impl ServiceHeadingKind {
         }
     }
 
-    /// Латинский bookmark-id для TOC-ссылки. `None` для СОДЕРЖАНИЕ:
-    /// само оглавление не может ссылаться на самого себя в TOC-поле.
+    /// Latin bookmark identifier for TOC hyperlinks (`None` for the TOC itself,
+    /// since the table of contents does not link to itself).
     fn bookmark_slug(self) -> Option<&'static str> {
         match self {
             Self::Contents => None,

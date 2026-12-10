@@ -1,58 +1,37 @@
-//! Проход нумерации: счётчики глав/§/рисунков/таблиц/формул и индексация
-//! ссылок (label → resolved text, bibliography key → `[N]`).
+//! Numbering pass: chapter/section/figure/table/equation counters and reference
+//! indexing (`label -> resolved text`, bibliography key -> `[N]`).
 //!
-//! По мотивам `tools/typst2docx/numbering.py`. Реализация одного прохода
-//! по `Document`-IR — в той же последовательности, в которой блоки будут
-//! отрисованы. На выходе — таблицы [`NumberingState`], которые используются
-//! `document_builder::build_docx_with_state` для:
-//!   * подстановки префиксов «Рисунок 1.2», «Таблица А.1», «(2.3)»;
-//!   * разрешения Run::Ref → текст «рисунок 1.2» с гиперссылкой;
-//!   * рендеринга Run::Cite/BibItem с порядковым номером `[N]`.
-//!
-//! ВКР по 5-07 требует:
-//!   1) ГЛАВА 1, ГЛАВА 2 — арабская нумерация без точки в заголовке;
-//!   2) §1.1, §1.2 — два числа: глава.параграф;
-//!   3) Рисунок/Таблица/Формула — три числа в основном тексте, в приложениях
-//!      — буквенный префикс «Приложение А», «Рисунок А.1».
-//!
-//! Текст подписей собирается заранее, чтобы билдер не тащил счётчики и
-//! карту меток внутри.
+//! Performs a single pass over the `Document` IR in rendering order, producing
+//! [`NumberingState`] lookup tables used by `document_builder` to format prefixes,
+//! resolve `@ref` hyperlinks, and assign sequential `[N]` bibliography numbers.
 
 use std::collections::HashMap;
 
 use crate::ir::{Block, Document, Run};
 
-/// Карта label → результат: «полный» текст для подстановки в @ref и
-/// краткий «label» (для номера «1.2»). Предложение разделять полезно
-/// потому, что captions выводят полную форму («Рисунок 1.2»), а формулы —
-/// только число в скобках.
+/// Resolved reference label entry holding short `label`, `full_text`, inline
+/// `ref_text` (e.g. `(1.2)` for equations), and block `prefix`.
 #[derive(Debug, Clone, Default)]
 pub struct ResolvedLabel {
-    /// Просто число / буквенно-числовой код (например, `1.2` или `А.1`).
+    /// Short numeric or alphanumeric code (for example `1.2` or letter prefix).
     pub label: String,
-    /// Полная форма подписи, например `рисунок 1.2`, `таблица 2.1`,
-    /// `(3.5)` для формулы. Используется в отчётности и тестах.
+    /// Full human-readable form (used in reports and tests).
     pub full_text: String,
-    /// Текст, которым заменяется `@label` в беглом тексте.
-    ///
-    /// Для рисунков и таблиц автор уже пишет supplement словами
-    /// («рис. @fig», «в таблице @tab»), поэтому сюда кладётся только номер.
-    /// Для формул оставляем скобки: `@eq` → `(1.2)`.
+    /// Replacement text when resolving `@label` inline. Figures/tables supply their
+    /// noun in surrounding prose so only the number is inserted; equations keep `(...)`.
     pub ref_text: String,
-    /// Префикс, который нужно вставить в начало рендеринга самого блока
-    /// (например, нумерационный код заголовка `1.2`). Для подписей
-    /// рисунков/таблиц префикс уже включён в caption builder’ом.
+    /// Prefix prepended when rendering the target block (for example heading number `1.2`).
     pub prefix: String,
 }
 
-/// Глобальное состояние счётчиков и карт.
+/// Global numbering counters and label/citation lookup maps.
 #[derive(Debug, Default, Clone)]
 pub struct NumberingState {
-    /// label → ResolvedLabel (для @ref).
+    /// `label -> ResolvedLabel` map for `@ref` resolution.
     pub labels: HashMap<String, ResolvedLabel>,
-    /// Bibliography key → порядковый номер для `[N]`.
+    /// Bibliography key -> sequential `[N]` index.
     pub cite_index: HashMap<String, u32>,
-    /// Полезно для отчётности.
+    /// Global counters across the document.
     pub chapter: u32,
     pub figure: u32,
     pub table: u32,
@@ -60,8 +39,7 @@ pub struct NumberingState {
     pub source: u32,
 }
 
-/// Промежуточный счётчик для одной главы. Сбрасывается при каждом
-/// новом H1.
+/// Per-chapter counters reset at each numbered level-1 heading.
 #[derive(Default)]
 struct PerChapter {
     section: u32,
@@ -70,13 +48,8 @@ struct PerChapter {
     equation: u32,
 }
 
-/// Один проход по документу. Возвращает заполненное состояние.
-///
-/// Вход — нормализованный `Document`, в котором заголовки уже знают свой
-/// `numbered: bool` и опциональный `label`. Если у документа есть
-/// «Приложение А», его level=1 + `numbered=false` + label=`"appendix-a"` —
-/// тогда мы переключаемся в режим буквенной нумерации, и все последующие
-/// рисунки/таблицы получат префикс `А.`.
+/// Single numbering pass over a normalized [`Document`]. Switches to lettered
+/// appendix numbering once an unnumbered appendix heading (`numbered = false`) is seen.
 pub fn assign_numbers(doc: &mut Document) -> NumberingState {
     let mut s = NumberingState::default();
     let mut chap = PerChapter::default();
@@ -108,7 +81,7 @@ pub fn assign_numbers(doc: &mut Document) -> NumberingState {
                             );
                         }
                     } else if let Some(letter) = parse_appendix_letter(&text) {
-                        // Заголовок «Приложение А» — заводим буквенную главу.
+                        // Start a lettered appendix section.
                         chap = PerChapter::default();
                         appendix_letter = Some(letter.clone());
                         if let Some(lbl) = label {
@@ -123,7 +96,7 @@ pub fn assign_numbers(doc: &mut Document) -> NumberingState {
                             );
                         }
                     } else if let Some(lbl) = label {
-                        // H1 без нумерации (ВВЕДЕНИЕ, ЗАКЛЮЧЕНИЕ, …)
+                        // Unnumbered H1 (Introduction, Conclusion, etc.)
                         s.labels.insert(
                             lbl.clone(),
                             ResolvedLabel {
@@ -168,7 +141,7 @@ pub fn assign_numbers(doc: &mut Document) -> NumberingState {
                         );
                     }
                 }
-                // Глубже H3+ нумерация для ВКР не используется.
+                // Headings deeper than H2 are left unnumbered.
             }
 
             Block::Figure { label, number, .. } => {
@@ -237,10 +210,7 @@ pub fn assign_numbers(doc: &mut Document) -> NumberingState {
                         lbl.clone(),
                         ResolvedLabel {
                             label: num.clone(),
-                            // Эквивалент typst-рендера @eq_X — только номер
-                            // в скобках. Слово «формула/-е/-ы» автор
-                            // подставляет в нужном падеже сам, чтобы текст
-                            // соглашался по русской грамматике.
+                            // Parenthesized number matching Typst `@eq_X` reference style.
                             full_text: format!("({})", num),
                             ref_text: format!("({})", num),
                             prefix: num.clone(),
@@ -263,8 +233,7 @@ pub fn assign_numbers(doc: &mut Document) -> NumberingState {
                 );
             }
 
-            // Прочие блоки — нумерация их не касается, но могут содержать
-            // вложенные ссылки. Здесь не разворачиваем — это делает builder.
+            // Other blocks do not allocate numbers; any inline refs are resolved by builders.
             _ => {}
         }
     }
@@ -272,8 +241,7 @@ pub fn assign_numbers(doc: &mut Document) -> NumberingState {
     s
 }
 
-/// Извлечь plain-текст из вектора runs (без форматирования). Используется,
-/// чтобы понять, что заголовок выглядит как «Приложение А».
+/// Extract plain text from runs to detect appendix headings.
 fn runs_plain_text(runs: &[Run]) -> String {
     let mut s = String::new();
     for r in runs {
@@ -284,7 +252,7 @@ fn runs_plain_text(runs: &[Run]) -> String {
     s
 }
 
-/// «Приложение А» / «Приложение А — Title» → Some("А").
+/// Parse appendix designation letter from an appendix heading (returns `None` if absent).
 fn parse_appendix_letter(text: &str) -> Option<String> {
     let trimmed = text.trim();
     let lower = trimmed.to_lowercase();
@@ -293,8 +261,7 @@ fn parse_appendix_letter(text: &str) -> Option<String> {
         return None;
     }
     let after = trimmed[prefix.len()..].trim();
-    // Берём первое «слово» — это либо буква, либо «А.1» (что мы не ожидаем
-    // тут — тут именно заголовок приложения).
+    // Take the leading token after the appendix keyword as the appendix letter.
     let letter = after
         .split_whitespace()
         .next()?
@@ -501,7 +468,7 @@ mod tests {
         assert_eq!(parse_appendix_letter("Приложение   "), None);
         assert_eq!(parse_appendix_letter("Приложение —"), None);
 
-        // Unnumbered level-2 heading not starting with Приложение (line 152) + numbered H2 with label None + PageBreak
+        // Unnumbered level-2 heading without the appendix prefix + numbered H2 with label None + PageBreak
         let mut h2_doc = Document {
             blocks: vec![
                 Block::Heading {

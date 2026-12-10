@@ -2,7 +2,7 @@
 mod tests {
     use super::*;
 
-    // Ident → <m:r> с курсивным стилем sty="i".
+    // Ident -> <m:r> with italic style sty="i".
     #[test]
     fn ident_is_italic_math_run() {
         let omml = MathNode::Ident("x".into()).to_omml_inline();
@@ -13,7 +13,7 @@ mod tests {
         assert!(omml.contains("<m:t xml:space=\"preserve\">x</m:t>"));
     }
 
-    // Число — прямым шрифтом (без sty="i").
+    // Numbers use upright style (without sty="i").
     #[test]
     fn number_is_upright_math_run() {
         let omml = MathNode::Number("42".into()).to_omml_inline();
@@ -24,14 +24,14 @@ mod tests {
         assert!(omml.contains("<m:t xml:space=\"preserve\">42</m:t>"));
     }
 
-    // Имя функции — прямым шрифтом (sty="p").
+    // Function names use upright style (sty="p").
     #[test]
     fn func_is_upright_style_p() {
         let omml = MathNode::Func("sin".into()).to_omml_inline();
         assert!(omml.contains("<m:sty m:val=\"p\"/>"));
     }
 
-    // Frac: структура <m:f><m:num>...</m:num><m:den>...</m:den></m:f>.
+    // Frac: structure <m:f><m:num>...</m:num><m:den>...</m:den></m:f>.
     #[test]
     fn frac_emits_num_den_wrappers() {
         let n = MathNode::Frac(
@@ -44,7 +44,7 @@ mod tests {
         assert!(omml.contains("</m:num>"));
         assert!(omml.contains("<m:den>"));
         assert!(omml.contains("</m:den>"));
-        // Порядок: num должен предшествовать den.
+        // Order: num must precede den.
         let num_pos = omml.find("<m:num>").unwrap();
         let den_pos = omml.find("<m:den>").unwrap();
         assert!(num_pos < den_pos);
@@ -79,7 +79,7 @@ mod tests {
         );
     }
 
-    // SubSup: один общий <m:sSubSup>, оба потомка.
+    // SubSup: single shared <m:sSubSup> with both children.
     #[test]
     fn subsup_emits_s_sub_sup_with_both() {
         let n = MathNode::SubSup(
@@ -93,7 +93,7 @@ mod tests {
         assert!(omml.contains("<m:sup>"));
     }
 
-    // Квадратный корень: degHide=1, <m:rad>.
+    // Square root: degHide=1 inside <m:rad>.
     #[test]
     fn sqrt_hides_degree() {
         let n = MathNode::Root {
@@ -108,7 +108,7 @@ mod tests {
         );
     }
 
-    // Корень n-й степени: degHide отсутствует.
+    // nth root: degHide is omitted.
     #[test]
     fn nth_root_shows_degree() {
         let n = MathNode::Root {
@@ -123,7 +123,7 @@ mod tests {
         );
     }
 
-    // Разделители: <m:d><m:dPr><m:begChr/><m:endChr/></m:dPr><m:e/>.
+    // Delimiters: <m:d><m:dPr><m:begChr/><m:endChr/></m:dPr><m:e/>.
     #[test]
     fn delim_emits_begchr_endchr() {
         let n = MathNode::Delim {
@@ -136,7 +136,7 @@ mod tests {
         assert!(omml.contains("<m:endChr m:val=\")\"/>"));
     }
 
-    // XML-escape операторов < > & в текстах.
+    // XML-escape `<`, `>`, `&` operators inside text.
     #[test]
     fn escape_xml_special_chars() {
         let n = MathNode::Sym("<".into());
@@ -145,7 +145,7 @@ mod tests {
         assert!(!omml.contains("<m:t xml:space=\"preserve\"><</m:t>"));
     }
 
-    // Display-обёртка оборачивает в oMathPara с центровкой.
+    // Display wrapper wraps into centered oMathPara.
     #[test]
     fn display_wraps_in_omathpara_centered() {
         let n = MathNode::Ident("x".into());
@@ -156,7 +156,7 @@ mod tests {
         assert!(omml.contains("<m:oMath>"));
     }
 
-    // Inline-обёртка — только <m:oMath>, без <m:oMathPara>.
+    // Inline wrapper uses only <m:oMath> without <m:oMathPara>.
     #[test]
     fn inline_wraps_in_omath_only() {
         let n = MathNode::Ident("x".into());
@@ -165,7 +165,7 @@ mod tests {
         assert!(!omml.contains("<m:oMathPara>"));
     }
 
-    // Row склеивает потомков в один <m:oMath>.
+    // Row joins children into a single <m:oMath>.
     #[test]
     fn row_flattens_into_single_omath() {
         let n = MathNode::Row(vec![
@@ -178,7 +178,7 @@ mod tests {
         let closes = omml.matches("</m:oMath>").count();
         assert_eq!(opens, 1);
         assert_eq!(closes, 1);
-        // Порядок сохранён.
+        // Order is preserved.
         let a = omml.find(">a<").unwrap();
         let plus = omml.find(">+<").unwrap();
         let b = omml.find(">b<").unwrap();
@@ -225,7 +225,7 @@ mod tests {
         assert_eq!(n.to_linear_text(), "S = D / (D + I) × 100%");
     }
 
-    // symbol_lookup: основные типовые случаи из ВКР.
+    // symbol_lookup: common standard math symbols.
     #[test]
     fn symbol_lookup_covers_common_symbols() {
         assert_eq!(symbol_lookup("times"), Some("\u{00D7}"));
@@ -244,8 +244,8 @@ mod tests {
         assert!(!is_known_function("foobar"));
     }
 
-    // Регрессия C13: произведение в ЗНАМЕНАТЕЛЕ берётся в скобки (иначе
-    // «a / b × c» прочиталось бы как (a/b)×c), а в числителе — нет.
+    // Regression C13: a product in the DENOMINATOR is parenthesized (otherwise
+    // `a / b * c` would be read as `(a/b) * c`), whereas in the numerator it is not.
     #[test]
     fn linear_text_parenthesizes_denominator_product_but_not_numerator() {
         let denominator = MathNode::Frac(
@@ -269,15 +269,15 @@ mod tests {
         assert_eq!(numerator.to_linear_text(), "a × b / c");
     }
 
-    // Регрессия R2: `ast` (∗) и `star` (⋆) — разные символы.
+    // Regression R2: `ast` (*) and `star` (*) are distinct symbols.
     #[test]
     fn ast_and_star_map_to_distinct_operators() {
         assert_eq!(symbol_lookup("ast"), Some("\u{2217}"));
         assert_eq!(symbol_lookup("star"), Some("\u{22C6}"));
     }
 
-    // Регрессия R1: ST_Char — ровно один символ; многосимвольный разделитель
-    // усекается до первого символа, а не даёт нон-конформный m:val.
+    // Regression R1: ST_Char is strictly a single character; multi-char delimiters
+    // are truncated to the first character instead of emitting an invalid m:val.
     #[test]
     fn delim_begchr_clamped_to_single_char() {
         let n = MathNode::Delim {

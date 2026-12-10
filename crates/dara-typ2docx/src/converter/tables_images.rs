@@ -2,21 +2,12 @@ fn extract_table(table: &TableElem, caption: Option<Vec<Run>>, label: Option<Str
     let columns_value = table.columns.get_cloned(StyleChain::default());
     let columns = columns_value.0.len().max(1);
 
-    // Строим Vec<ColSpec> из Typst-спецификаций ширин столбцов.
-    // Sizing::Auto  → ColSpec::Auto
-    // Sizing::Fr(f) → ColSpec::Fraction(f.get() as f32)
-    // Sizing::Rel(r) → ColSpec::Fixed((r.abs.abs.to_pt() * 20.0).round() as u32) — только абсолютная часть;
-    //                  если абсолютная часть нулевая (чисто относительная, например 50%),
-    //                  используем Auto как запасной вариант.
+    // Build `Vec<ColSpec>` from Typst column width specs (`Auto`, `Fr`, or `Rel` abs pt).
     let col_specs_raw = col_specs_from_sizing(&columns_value.0, columns);
 
-    // Если все столбцы — Auto (что бывает при integer-форме `columns: 4` или
-    // явном `columns: (auto,)*N`), приводим к равным долям Fraction(1.0).
-    // Это согласуется с ожиданием «таблица растягивается на ширину страницы»:
-    // чисто контентная ширина для многоколонных таблиц приводила к узким
-    // столбцам, в которых даже короткие слова («Год», «ДТП») ломались
-    // посимвольно («Г / о / д»), а числа «10 396» — между разрядами.
-    // Для одноколонных таблиц поведение Auto сохраняется.
+    // Promote multi-column all-Auto tables to equal `Fraction(1.0)` widths so Word
+    // stretches the table to page width rather than collapsing columns word-by-word.
+    // Single-column tables keep `Auto`.
     let col_specs: Vec<ColSpec> = if col_specs_raw.len() >= 2
         && col_specs_raw.iter().all(|c| matches!(c, ColSpec::Auto))
     {
@@ -25,10 +16,7 @@ fn extract_table(table: &TableElem, caption: Option<Vec<Run>>, label: Option<Str
         col_specs_raw
     };
 
-    // Получаем выравнивание колонок: для статических вариантов
-    // `Celled::Value`/`Celled::Array` выводим без обращения к engine;
-    // для функций используем left по умолчанию (динамическое выравнивание
-    // редко применяется в ВКР и не критично для DOCX).
+    // Resolve static column alignments (`Value` or `Array`); dynamic closures default to `Left`.
     let align_value = table.align.get_cloned(StyleChain::default());
     let column_aligns: Vec<Align> = (0..columns)
         .map(|i| match &align_value {
@@ -108,10 +96,7 @@ fn extract_table(table: &TableElem, caption: Option<Vec<Run>>, label: Option<Str
     }
 }
 
-/// Аналог `extract_table`, но для `GridElem`. Главные отличия:
-///   * нет header-строки (grid — это просто верстка), `has_header = false`;
-///   * границы не рисуются (`borders = false`);
-///   * не бывает caption/label (они у фигур, не у grid).
+/// Like `extract_table`, for `GridElem`: no header row, hidden borders, and no caption/label.
 fn extract_grid(grid: &GridElem) -> Block {
     let columns_value = grid.columns.get_cloned(StyleChain::default());
     let columns = columns_value.0.len().max(1);
@@ -137,8 +122,7 @@ fn extract_grid(grid: &GridElem) -> Block {
                     }
                 }
             }
-            // HLine/VLine у нас не отрисовываются — границы в OOXML всё равно
-            // выключены для layout-grid'а.
+            // Layout grids hide borders in OOXML, so HLine/VLine children are ignored.
             _ => {}
         }
     }
@@ -189,13 +173,12 @@ fn col_specs_from_sizing(
             typst_library::layout::Sizing::Auto => ColSpec::Auto,
             typst_library::layout::Sizing::Fr(f) => ColSpec::Fraction(f.get() as f32),
             typst_library::layout::Sizing::Rel(r) => {
-                // r.abs — это Length { abs: Abs, em: Em }.
-                // Берём только абсолютную часть (Abs.to_pt() → f64).
+                // `r.abs` is `Length { abs: Abs, em: Em }`; convert absolute points to twips.
                 let pt = r.abs.abs.to_pt();
                 if pt > 0.0 {
                     ColSpec::Fixed((pt * 20.0).round() as u32)
                 } else {
-                    // Чисто относительная ширина (50% без pt) → Auto.
+                    // Purely relative width (e.g. `50%` with zero pt component) falls back to `Auto`.
                     ColSpec::Auto
                 }
             }
@@ -203,19 +186,15 @@ fn col_specs_from_sizing(
         .collect()
 }
 
-/// Содержимое ячейки grid может быть произвольным блочным контентом
-/// (например, внутри cell сидит `box(stroke: ..., [текст]))`). Мы
-/// разворачиваем его в плоский `Vec<Run>` — для DOCX этого достаточно;
-/// сложные «карточки с рамкой» теряют рамку, но сохраняют текст.
+/// Flatten block-level grid cell content into plain inline `Vec<Run>`.
 fn grid_cell_runs(cell: &typst::foundations::Packed<GridCell>) -> Vec<Run> {
     runs_from_inline(&cell.body)
 }
 
 fn block_contains_image(block: &Block) -> bool {
     match block {
-        // Flowchart рассматривается как графическое содержимое figure'а:
-        // без этого `#figure(блок-схема(...), caption: [...])` уехал бы
-        // обратно в `collect_image_blocks` и потерял шейпы.
+        // Treat `Flowchart` as visual figure content so `#figure(flowchart, caption: ...)`
+        // keeps its DrawingML shapes rather than falling back to `collect_image_blocks`.
         Block::Image { .. } | Block::Flowchart(_) => true,
         Block::Figure { body, .. } => body.iter().any(block_contains_image),
         _ => false,
@@ -308,9 +287,7 @@ fn image_block(img: &typst::foundations::Packed<ImageElem>) -> Block {
     let (source_path, extension) =
         image_source_info(&img.source.source, img.source.derived.data.as_slice());
     let raw_bytes = img.source.derived.data.to_vec();
-    // Идентичная логика SVG → PNG, как в основной ветке `walk_into`.
-    // Дубль оправдан, потому что `image_block` вызывается из
-    // `collect_image_blocks` — параллельной фазы обхода figures.
+    // Rasterize SVG -> PNG just like the primary `walk_into` path.
     let (final_extension, final_bytes) = if extension == "svg" {
         match crate::svg_raster::svg_to_png(&raw_bytes) {
             Ok(png) => ("png".to_string(), png),
@@ -338,4 +315,4 @@ fn image_block(img: &typst::foundations::Packed<ImageElem>) -> Block {
     }
 }
 
-// ─── Math: Content → MathNode ────────────────────────────────────────────
+// ─── Math: Content -> MathNode ───────────────────────────────────────────

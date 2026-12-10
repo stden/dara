@@ -1,25 +1,7 @@
-/// Word-поле TOC с уже подставленным результатом.
+/// Word TOC field pre-populated with rendered entries and cached `PAGEREF` page numbers.
 ///
-/// Структура:
-/// ```text
-/// <w:p>{ TOC \o "1-N" \h \z \u   ← одна-единственная инструкция, начало
-/// <w:p>… запись 1 (hyperlink "ВВЕДЕНИЕ" + tab + PAGEREF vvedenie)
-/// <w:p>… запись 2
-/// …
-/// <w:p>}                          ← конец TOC-поля
-/// ```
-///
-/// Почему именно так, а не «пустое TOC-поле, Word сам заполнит при F9»:
-/// если оставить тело TOC-поля пустым и пометить его `w:dirty="true"`,
-/// Word при открытии показывает диалог «document contains fields that may
-/// refer to other files» (TOC при `\u` может неявно ссылаться на другие
-/// документы через `RD`-switch — Word перестраховывается). При полностью
-/// заполненном TOC и без `w:dirty` диалог не возникает; пользователь сам
-/// нажимает F9, чтобы пересчитать номера страниц.
-///
-/// Пустой `b.toc_entries` (например, в unit-тестах с одним `Block::Toc`) —
-/// генерируем «короткое» TOC-поле без записей: оно валидно, но
-/// функционально пусто; диалог тоже не возникнет, т.к. `dirty` не стоит.
+/// Pre-populating entries without `w:dirty="true"` avoids Word's modal prompt about
+/// updating fields from external documents on open while still allowing manual F9 updates.
 fn write_toc(s: &mut String, title_runs: &[Run], depth: u8, b: &mut Builder) {
     if !title_runs.is_empty() {
         s.push_str("<w:p><w:pPr><w:pStyle w:val=\"TOCHeading\"/>");
@@ -30,10 +12,7 @@ fn write_toc(s: &mut String, title_runs: &[Run], depth: u8, b: &mut Builder) {
     }
     let depth = depth.clamp(1, 6);
 
-    // Снимок TOC-записей с фильтром по глубине: иначе для `#outline(depth: 2)`
-    // мы выдали бы и H3-заголовки, и поле TOC \o "1-2" перестало бы
-    // совпадать с собственным телом (Word при F9 перерисует — расхождение
-    // визуально мигнёт).
+    // Filter entries by requested depth so `#outline(depth: 2)` matches `TOC \o "1-2"`.
     let entries: Vec<TocEntry> = b
         .toc_entries
         .iter()
@@ -41,8 +20,7 @@ fn write_toc(s: &mut String, title_runs: &[Run], depth: u8, b: &mut Builder) {
         .cloned()
         .collect();
 
-    // Открытие TOC-поля. Заголовок поля сидит в собственном <w:p>,
-    // отдельно от записей — так делает Word при ручной вставке TOC.
+    // Open the Word TOC field in its own `<w:p>` container.
     let _ = write!(
         s,
         "<w:p><w:pPr><w:pStyle w:val=\"TOC1\"/></w:pPr>\
@@ -52,17 +30,16 @@ fn write_toc(s: &mut String, title_runs: &[Run], depth: u8, b: &mut Builder) {
          </w:p>"
     );
 
-    // Сами записи: одна строка = заголовок-гиперссылка + лидер из точек
-    // + PAGEREF.
+    // Entries: heading hyperlink + dot leader tab + PAGEREF.
     for entry in &entries {
         write_toc_entry(s, entry, b);
     }
 
-    // Закрытие TOC-поля.
+    // Close the Word TOC field.
     s.push_str("<w:p><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>");
 }
 
-/// Один абзац-запись TOC: «номер. Текст ........ N».
+/// Single TOC paragraph: `number title ........ page`.
 fn write_toc_entry(s: &mut String, entry: &TocEntry, b: &mut Builder) {
     let style = match entry.level {
         1 => "TOC1",
@@ -75,10 +52,7 @@ fn write_toc_entry(s: &mut String, entry: &TocEntry, b: &mut Builder) {
 
     let bookmark = entry.bookmark.as_deref().map(|bm| b.bookmark_for(bm));
 
-    // Текст записи = «<номер>. <текст>». Для главы 1 уровня дополнительно
-    // капитализируем (дублирует поведение `outline.entry.where(level: 1)` в
-    // miit-style): важно, чтобы строка в TOC выглядела так же, как сам
-    // заголовок главы в тексте.
+    // Mirror chapter heading formatting so level-1 TOC rows match heading prefixes.
     let visible_text = format_toc_visible_text(entry);
     let bold = entry.level == 1;
 
@@ -100,8 +74,7 @@ fn write_toc_entry(s: &mut String, entry: &TocEntry, b: &mut Builder) {
 }
 
 fn format_toc_visible_text(entry: &TocEntry) -> String {
-    // Для нумерованной главы 1 уровня — «ГЛАВА N. Заголовок» в верхнем
-    // регистре.
+    // Uppercase numbered level-1 chapter titles to match document headings.
     if entry.level == 1
         && !entry.number.is_empty()
         && entry.number.chars().all(|c| c.is_ascii_digit())
@@ -130,11 +103,8 @@ fn write_toc_visible_run(s: &mut String, text: &str, bold: bool) {
     );
 }
 
-/// Эмит `PAGEREF`-поля с уже подставленным cached-значением номера
-/// страницы. `page = Some(n)` → cached `n` — Word/просмотрщики покажут
-/// корректный номер сразу при открытии файла, без F9 и без post-
-/// processing через LibreOffice `update_fields()`. `None` → cached "1"
-/// как fallback (Word при F9 поправит).
+/// Emit a `PAGEREF` field pre-populated with the cached page number (`n` when
+/// known from layout, falling back to `"1"` until F9 in Word).
 fn write_toc_pageref(s: &mut String, bookmark: &str, page: Option<u32>) {
     let page_text = page.map(|n| n.to_string()).unwrap_or_else(|| "1".to_string());
     let _ = write!(

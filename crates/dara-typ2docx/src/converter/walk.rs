@@ -1,58 +1,15 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// converter/walk.rs — обход Typst Content-дерева и сборка IR.
+// converter/walk.rs — walk the Typst Content tree and assemble the IR.
 //
-// Архитектура
-// -----------
-// Файл — это одна большая функция-диспетчер `walk_into` плюс пара хелперов
-// (`flush_pending`, `find_table_in_content`, `has_structural_blocks`,
-// `append_list_item`, `build_list_item`). Все остальные специализированные
-// сборщики (inline, math, tables/images, bibliography) лежат в соседних
-// `converter/*.rs` и подключены через `include!` в `converter.rs` — поэтому
-// у них общий неймспейс модуля, без `pub` и `use crate::converter::…`.
-//
-// Почему `pending`-буфер на каждом уровне рекурсии
-// -----------------------------------------------
-// На стадии pre-layout (eval, без `typst::compile`) Typst не группирует
-// текст в абзацы: `ParElem` отсутствует, есть лишь плоский поток TextElem +
-// SpaceElem + ParbreakElem. Мы накапливаем встречаемые runs в `pending`, и
-// при первом «триггере конца абзаца» (Parbreak, заголовок, таблица,
-// pagebreak, …) сбрасываем буфер вызовом `flush_pending`. Это позволяет
-// нативно поддерживать смешение «текст + inline-формула + ссылка + текст»
-// без специальной группировки на стороне Typst.
-//
-// Почему длинный if-каскад, а не visitor-трейт
-// -------------------------------------------
-// Typst-API даёт `Content::to_packed::<T>()` — попытку даункастинга к
-// конкретному типу. Visitor-трейт всё равно свёлся бы к `match` по
-// type-id; цена дополнительной абстракции выше пользы (Rule of Three —
-// `walk_into` единственный обходчик в проекте). Порядок веток важен:
-// сначала структурные обёртки (`SequenceElem`, `StyledElem` без блоков,
-// `Parbreak`, `Pagebreak`, `AlignElem`), потом конкретные блочные
-// элементы, и в самом конце — fallback в `collect_inline`.
-//
-// Решения, которые легко не заметить
-// ---------------------------------
-// * `StyledElem` с inline-стилями (`#text(size: 30pt, ...)` на титульном
-//   листе) — НЕ прозрачный контейнер: рекурсивный обход потерял бы
-//   `text(size:)`, поэтому при отсутствии вложенных структурных блоков
-//   мы спускаемся через `collect_inline`, который аккуратно протаскивает
-//   стили в `Run::Text { size, … }`.
-// * `FigureElem(kind: table, …)` с body, обёрнутым в `text()` / `align()`
-//   / `box()` для landscape-форматирования, без `find_table_in_content`
-//   падал в `Block::Figure` с подписью «Рисунок …» вместо «Таблица …».
-// * `StackElem` обязательно обходить отдельно: типичный приём
-//   `figure(stack(grid, grid, grid))` для flowchart-ов терял все
-//   вложенные `grid` без этой ветки.
+// Pre-layout Typst emits a flat inline stream (`TextElem`, `SpaceElem`, `ParbreakElem`)
+// rather than `ParElem` blocks, so `pending` accumulates inline runs until a paragraph
+// break or block element triggers `flush_pending`. Companion helpers live in sibling
+// `converter/*.rs` files included into `converter.rs`.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Главный рекурсивный проход.
-///
-/// На pre-layout-стадии Typst текст живёт плоским потоком: TextElem, SpaceElem,
-/// ParbreakElem, а явных ParElem нет (они возникают только в layout). Поэтому
-/// мы аккумулируем inline-контент в `pending`, а при встрече Parbreak или
-/// блочного элемента сбрасываем накопленное как абзац.
+/// Primary recursive traversal lowering Typst `Content` into IR blocks.
 fn walk_into(content: &Content, out: &mut Vec<Block>, pending: &mut Vec<Run>, align: Align) {
-    // Разворачиваем sequence.
+    // Expand sequence.
     if let Some(seq) = content.to_packed::<SequenceElem>() {
         for child in &seq.children {
             walk_into(child, out, pending, align);
@@ -72,20 +29,20 @@ fn walk_into(content: &Content, out: &mut Vec<Block>, pending: &mut Vec<Run>, al
         return;
     }
 
-    // Parbreak → конец текущего абзаца.
+    // Parbreak ends the current paragraph.
     if content.is::<ParbreakElem>() {
         flush_pending(pending, out, align);
         return;
     }
 
-    // PageBreak — отдельный блок-маркер.
+    // PageBreak emits an explicit page-break block.
     if content.is::<PagebreakElem>() {
         flush_pending(pending, out, align);
         out.push(Block::PageBreak);
         return;
     }
 
-    // AlignElem задаёт горизонтальное выравнивание для вложенного контента.
+    // AlignElem sets horizontal alignment for its inner body.
     if let Some(a) = content.to_packed::<AlignElem>() {
         flush_pending(pending, out, align);
         let inner_align = align_from(a.alignment.get(StyleChain::default())).unwrap_or(align);
@@ -95,7 +52,7 @@ fn walk_into(content: &Content, out: &mut Vec<Block>, pending: &mut Vec<Run>, al
         return;
     }
 
-    // ── Блочные элементы: сбрасываем inline-буфер и эмитируем блок ──────
+    // ── Block elements: flush inline buffer and emit block ──────────────
 
     if let Some(h) = content.to_packed::<HeadingElem>() {
         flush_pending(pending, out, align);
@@ -103,27 +60,16 @@ fn walk_into(content: &Content, out: &mut Vec<Block>, pending: &mut Vec<Run>, al
         let mut runs = runs_from_inline(&h.body);
         let heading_text = runs_plain_text(&runs);
         let label = content.label().map(|l| l.resolve().to_string());
-        // `h.numbering.as_option()` различает три состояния поля:
-        //   • `None`            — `numbering` локально не задан, действуют
-        //                         либо `#set heading(numbering: ...)`, либо
-        //                         наша эвристика по уровню/тексту;
-        //   • `Some(None)`      — `#heading(numbering: none)` — автор явно
-        //                         запретил нумерацию; уважаем безусловно;
-        //   • `Some(Some(_))`   — задан конкретный шаблон/функция, считаем
-        //                         заголовок нумерованным.
-        // StyleChain::default() не несёт document-level set rules, поэтому
-        // для случая `None` опираемся на эвристику service-heading.
+        // `h.numbering.as_option()` distinguishes unset (`None` -> apply level/service
+        // heuristic), explicit `Some(None)` (`numbering: none`), and explicit templates.
         let numbered = match h.numbering.as_option() {
             Some(Some(_)) => true,
             Some(None) => false,
             None => (level == 1 && !is_service_heading(&heading_text)) || level == 2,
         };
         if level == 1 {
-            // Разворачиваем cite-sentinel'ы (`zzCITEMARKzz … zzCITEENDzz`) ДО
-            // uppercase: иначе токен станет `ZZCITEMARKZZ`, и поздний
-            // expand_cite_sentinels (по lowercase-константе) его не найдёт —
-            // в заголовок попадёт сырой sentinel вместо `[N]`. expand_runs
-            // идемпотентна, поэтому повторный глобальный проход безопасен.
+            // Expand cite sentinels BEFORE uppercasing so `zzCITEMARKzz` does not turn
+            // into `ZZCITEMARKZZ` and miss later post-processing expansion.
             expand_runs(&mut runs);
             uppercase_text_runs(&mut runs);
         }
@@ -196,7 +142,7 @@ fn walk_into(content: &Content, out: &mut Vec<Block>, pending: &mut Vec<Run>, al
         return;
     }
 
-    // Одиночные ListItem/EnumItem/TermItem на уровне блока.
+    // Standalone ListItem / EnumItem / TermItem at block level.
     if let Some(it) = content.to_packed::<ListItem>() {
         flush_pending(pending, out, align);
         let item = build_list_item(&it.body);
@@ -226,7 +172,7 @@ fn walk_into(content: &Content, out: &mut Vec<Block>, pending: &mut Vec<Run>, al
         return;
     }
 
-    // Формула: block-уровень → отдельный блок, inline → в буфер.
+    // Equation: block-level -> dedicated block; inline -> push to pending runs.
     if let Some(eq) = content.to_packed::<EquationElem>() {
         let is_block = eq.block.get(StyleChain::default());
         let math = convert_math(&eq.body);
@@ -252,10 +198,7 @@ fn walk_into(content: &Content, out: &mut Vec<Block>, pending: &mut Vec<Run>, al
             .as_ref()
             .map(|cap| runs_from_inline(&cap.body));
         let label = content.label().map(|l| l.resolve().to_string());
-        // `#figure(kind: table, body)` остаётся таблицей, даже если body
-        // обёрнут в `text(size: 8pt, ...)` / `align(...)` / `box(...)` для
-        // landscape-форматирования. Без рекурсивного поиска такие таблицы
-        // попадали в `Block::Figure` и получали подпись «Рисунок N.M».
+        // `#figure(kind: table, body)` stays a table even when wrapped in `text()`/`align()`/`box()`.
         if let Some(t) = find_table_in_content(&fig.body) {
             out.push(extract_table(t, caption, label));
             return;
@@ -286,10 +229,7 @@ fn walk_into(content: &Content, out: &mut Vec<Block>, pending: &mut Vec<Run>, al
         return;
     }
 
-    // Блок-схема: `#блок-схема(...)` из components.typ возвращает
-    // `metadata((kind: "блок-схема", узлы: (...), связи: (...)))`. Walker
-    // распознаёт словарь и эмитит нативный шейп-блок DrawingML вместо
-    // PNG-растеризации. Прочие `metadata(...)` остаются невидимыми.
+    // Flowchart metadata block emits native DrawingML shapes; other metadata stays hidden.
     if let Some(m) = content.to_packed::<MetadataElem>() {
         if let Some(spec) = flowchart_from_metadata_value(&m.value) {
             flush_pending(pending, out, align);
@@ -298,24 +238,19 @@ fn walk_into(content: &Content, out: &mut Vec<Block>, pending: &mut Vec<Run>, al
         return;
     }
 
-    // `#grid(...)` — это таблица для верстки (двухколоночная подпись на
-    // титуле, plate-of-boxes на навигационной карте дашборда). В Word
-    // выражаем через w:tbl, но без видимых границ и без заголовочной
-    // строки — иначе разметка выглядит как сетка из ячеек.
+    // `#grid(...)` represents a borderless layout table (no borders or header row).
     if let Some(g) = content.to_packed::<GridElem>() {
         flush_pending(pending, out, align);
         out.push(extract_grid(g));
         return;
     }
 
-    // Оглавление. В Typst pre-layout `#outline(...)` — это `OutlineElem` с
-    // полями `title` (Smart<Option<Content>>) и `depth` (Option<NonZeroUsize>).
-    // Превращаем в `Block::Toc`, который билдер развернёт в Word-поле TOC.
+    // Table of contents: `#outline(...)` lowers into `Block::Toc` for Word TOC fields.
     if let Some(o) = content.to_packed::<OutlineElem>() {
         flush_pending(pending, out, align);
         let title_runs = match o.title.get_cloned(StyleChain::default()) {
             typst::foundations::Smart::Custom(Some(c)) => runs_from_inline(&c),
-            // `auto` → стандартный заголовок «Содержание»; `none` → без заголовка.
+            // `auto` -> default localized TOC heading; `none` -> omitted.
             typst::foundations::Smart::Auto => vec![Run::text("Содержание")],
             typst::foundations::Smart::Custom(None) => Vec::new(),
         };
@@ -340,7 +275,7 @@ fn walk_into(content: &Content, out: &mut Vec<Block>, pending: &mut Vec<Run>, al
         return;
     }
 
-    // Прозрачные контейнеры — рекурсируем в их тело.
+    // Transparent wrappers: recurse into their child body.
     if let Some(block) = content.to_packed::<BlockElem>() {
         if let Some(BlockBody::Content(body)) =
             block.body.as_option().as_ref().and_then(|opt| opt.as_ref())
@@ -365,11 +300,8 @@ fn walk_into(content: &Content, out: &mut Vec<Block>, pending: &mut Vec<Run>, al
         return;
     }
 
-    // `stack(...)` — вертикальная/горизонтальная компоновка нескольких
-    // блоков. Без этой ветки `figure(stack(grid, grid, grid))` (типичный
-    // приём для верстки flowchart-ов и многосекционных рисунков, см.
-    // 2.1-Архитектура-и-модель-данных.typ) теряет все вложенные grid-ы
-    // и таблицы — конвертер сваливался в inline-сбор и схлопывал контент.
+    // `stack(...)` vertical/horizontal layout: walk block children so nested grids/tables
+    // (such as multi-panel figures) are preserved as structural blocks.
     if let Some(stack) = content.to_packed::<StackElem>() {
         for child in &stack.children {
             if let StackChild::Block(body) = child {
@@ -379,17 +311,17 @@ fn walk_into(content: &Content, out: &mut Vec<Block>, pending: &mut Vec<Run>, al
         return;
     }
 
-    // Hyperlink на уровне блока (редко). Если не блочный — упадёт в inline.
+    // Rare block-level hyperlink: collect inline.
     if content.to_packed::<LinkElem>().is_some() {
         collect_inline(content, TextStyle::Normal, None, pending);
         return;
     }
 
-    // ── Всё остальное считаем inline и копим в pending ──────────────────
+    // ── Everything else is inline; accumulate in `pending` ───────────────
     collect_inline(content, TextStyle::Normal, None, pending);
 }
 
-/// Если в буфере накопился непустой абзац, сбрасываем его как Block::Paragraph.
+/// Flush accumulated inline runs as a `Block::Paragraph` when non-empty.
 fn flush_pending(pending: &mut Vec<Run>, out: &mut Vec<Block>, align: Align) {
     if pending.is_empty() {
         return;

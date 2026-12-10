@@ -1,17 +1,17 @@
-// ── Список (markup `- ...`) ──────────────────────────────────────────────
+// ── Bullet list (markup `- ...`) ─────────────────────────────────────────
 
 #[test]
 fn bullet_list_renders_as_num_pr_items() {
     let src = "- пункт один\n- пункт два\n- пункт три\n";
     let docx = compile_src(src);
     let xml = read_document_xml(&docx);
-    // Три пункта → три numPr + три ListParagraph.
+    // Three items -> three numPr + three ListParagraph elements.
     assert_eq!(xml.matches("<w:numPr>").count(), 3);
     assert_eq!(
         xml.matches("<w:pStyle w:val=\"ListParagraph\"/>").count(),
         3
     );
-    // И все — bullet (numId=1).
+    // All of them are bullets (numId=1).
     assert_eq!(xml.matches("<w:numId w:val=\"1\"/>").count(), 3);
 }
 
@@ -76,7 +76,7 @@ fn list_item_punctuation_survives_after_typst_expression() {
     );
 }
 
-// ── Нумерованный список ──────────────────────────────────────────────────
+// ── Numbered list ────────────────────────────────────────────────────────
 
 #[test]
 fn enum_list_uses_numid_2() {
@@ -90,7 +90,7 @@ fn enum_list_uses_numid_2() {
     );
 }
 
-// ── Жирный / курсив ──────────────────────────────────────────────────────
+// ── Bold / italic ────────────────────────────────────────────────────────
 
 #[test]
 fn strong_and_emph_flags() {
@@ -107,7 +107,7 @@ fn strong_and_emph_flags() {
     );
 }
 
-// ── Разрешение переменных evaluator'ом ───────────────────────────────────
+// ── Variable resolution by evaluator ─────────────────────────────────────
 
 #[test]
 fn variables_are_resolved_before_output() {
@@ -115,11 +115,11 @@ fn variables_are_resolved_before_output() {
     let docx = compile_src(src);
     let xml = read_document_xml(&docx);
     assert!(xml.contains("42"), "#x должен быть разрешён в 42: {xml}");
-    // Никаких остатков синтаксиса.
+    // No leftover syntax fragments.
     assert!(!xml.contains("#x"));
 }
 
-// ── #import резолвится по каталогу проекта ───────────────────────────────
+// ── `#import` resolves relative to project root ──────────────────────────
 
 #[test]
 fn import_resolves_against_project_root() {

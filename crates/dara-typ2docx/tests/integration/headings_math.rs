@@ -1,4 +1,4 @@
-// ── Заголовки ────────────────────────────────────────────────────────────
+// ── Headings ─────────────────────────────────────────────────────────────
 
 #[test]
 fn headings_produce_heading_styles() {
@@ -55,20 +55,20 @@ fn definitions_heading_does_not_shift_chapter_numbering() {
     assert!(xml.contains("1.1. "));
 }
 
-// ── Абзацы разделяются Parbreak'ом ───────────────────────────────────────
+// ── Paragraphs split on Parbreak ─────────────────────────────────────────
 
 #[test]
 fn parbreak_splits_paragraphs() {
     let src = "Первый абзац.\n\nВторой абзац.";
     let docx = compile_src(src);
     let xml = read_document_xml(&docx);
-    // Два абзаца с заданным содержимым.
+    // Two paragraphs with the expected content.
     assert!(xml.contains("Первый абзац."));
     assert!(xml.contains("Второй абзац."));
-    // Содержимое не должно сливаться в один <w:t>.
+    // Content must not collapse into a single <w:t>.
     let ts: Vec<&str> = xml.matches("Первый абзац").collect();
     assert_eq!(ts.len(), 1);
-    // Номер абзацев (Normal-style) должен быть не меньше 2.
+    // Count of Normal-style paragraphs must be at least 2.
     let normals = xml.matches("<w:pStyle w:val=\"Normal\"/>").count();
     assert!(
         normals >= 2,
@@ -111,7 +111,7 @@ fn english_apostrophes_stay_ascii() {
     );
 }
 
-// ── Inline-математика ────────────────────────────────────────────────────
+// ── Inline math ──────────────────────────────────────────────────────────
 
 #[test]
 fn inline_math_emits_single_editable_omml() {
@@ -157,7 +157,7 @@ fn where_explanation_keeps_variable_as_omml_only() {
     );
 }
 
-// ── Выключная формула ────────────────────────────────────────────────────
+// ── Display math ─────────────────────────────────────────────────────────
 
 #[test]
 fn display_math_emits_single_editable_omml_and_number() {
@@ -192,7 +192,7 @@ fn numbered_display_math_uses_tabbed_paragraph() {
     let xml = read_document_xml(&docx);
     let equation = paragraph_xml_containing(&xml, "(1)");
 
-    // Нумерованная формула — один абзац с центральным и правым табуляторами.
+    // A numbered equation is a single paragraph with center and right tab stops.
     assert!(
         !equation.contains("<w:tbl>"),
         "нумерованная формула не должна оборачиваться в таблицу: {equation}"

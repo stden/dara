@@ -1,32 +1,16 @@
-//! Блок-схемы как нативные шейпы DrawingML.
+//! Flowcharts rendered as native DrawingML shapes.
 //!
-//! Из чего собрана связь Typst → IR → DOCX:
-//! 1. На стороне Typst автор вызывает `#блок-схема(узлы: (...), связи: (...))`
-//!    из `lib/блок-схема.typ`. Функция возвращает `metadata((...))` —
-//!    невидимый при рендеринге в PDF, но видимый walker'у `MetadataElem`.
-//! 2. [`flowchart_from_metadata_value`] ловит словарь с `kind: "блок-схема"`
-//!    и превращает его в [`FlowchartSpec`]. Здесь же действуют дефолты
-//!    (клетка 4×1.6 см, размеры узлов 1×1, без подписи на ребре).
-//! 3. [`emit_flowchart_paragraph`] эмитирует `<w:p>` с `<w:drawing>`-группой:
-//!    каждый узел → `<wps:wsp>` с пресет-геометрией (rect/diamond/ellipse/...);
-//!    каждая связь → `<wps:wsp>` с `straightConnector1` и `tailEnd` стрелкой.
+//! Pipeline from Typst -> IR -> DOCX:
+//! 1. In Typst, the flowchart helper emits `metadata((...))`, invisible in PDF output
+//!    yet observable via `MetadataElem` during IR walking.
+//! 2. [`flowchart_from_metadata_value`] detects dictionaries matching [`KIND_FLOWCHART`]
+//!    and lowers them into [`FlowchartSpec`] with default grid/node dimensions.
+//! 3. [`emit_flowchart_paragraph`] emits `<w:p>` containing a DrawingML group (`wpg:wgp`)
+//!    with `<wps:wsp>` preset geometries for nodes and arrow connectors (`straightConnector1`).
 //!
-//! Почему не SmartArt и не Office Connectors
-//! ----------------------------------------
-//! SmartArt требует пакет `diagrams/`, не везде корректно открывается в
-//! LibreOffice/Pages. Wordprocessing Shapes (`wps:wsp`) — простая
-//! DrawingML-разметка, поддерживается всеми разумными OOXML-читалками и
-//! не требует отдельных частей пакета. Connector-shape (`a:cxnSp`) даёт
-//! «правильную» привязку к узлам, но в `wp:inline` оно ломает Word 2016;
-//! поэтому соединительные стрелки рисуем тем же `wps:wsp` с
-//! `prstGeom prst="straightConnector1"`.
-//!
-//! Координаты — почему ручные, а не авто-лайаут
-//! ------------------------------------------
-//! Автору ВКР важно, чтобы блок-схема выглядела одинаково в PDF (через
-//! `cetz`) и в DOCX (через этот модуль). Любая авто-раскладка делает их
-//! несинхронными. Решение: автор указывает (col, row) в клетках,
-//! а оба эмиттера трактуют их одинаково. KISS из CLAUDE.md.
+//! We emit `wps:wsp` instead of SmartArt or `a:cxnSp` connectors because `wps:wsp` works
+//! across Word and LibreOffice without separate diagram parts, and explicit `(col, row)`
+//! grid coordinates keep PDF (`cetz`) and DOCX layouts identical.
 
 use std::fmt::Write as _;
 
@@ -34,7 +18,7 @@ use typst::foundations::{Dict, Value};
 
 use crate::ir::{FlowchartEdge, FlowchartNode, FlowchartShape, FlowchartSpec};
 
-/// 1 см в EMU (Office English Metric Units): 1 cm = 360 000 EMU.
+/// 1 cm in Office English Metric Units (`1 cm = 360_000 EMU`).
 const EMU_PER_CM: i64 = 360_000;
 
 const DEFAULT_CELL_W_CM: f64 = 4.0;
@@ -42,18 +26,18 @@ const DEFAULT_CELL_H_CM: f64 = 1.6;
 const DEFAULT_NODE_W_CELLS: f64 = 1.0;
 const DEFAULT_NODE_H_CELLS: f64 = 1.0;
 
-/// Толщина рамки шейпа, EMU (≈ 1 pt = 12 700 EMU).
+/// Node border stroke width in EMU (~0.75 pt).
 const LINE_WIDTH_EMU: i64 = 9_525; // 0.75 pt
-/// Внутренний отступ текстового тела шейпа, EMU.
-const TXBX_INSET_EMU: i64 = 36_000; // 0.1 см
+/// Text box inner padding in EMU (0.1 cm).
+const TXBX_INSET_EMU: i64 = 36_000; // 0.1 cm
 
-/// Маркер `metadata`-словаря, по которому walker распознаёт нашу DSL.
+/// Metadata `kind` marker identifying flowchart dictionaries.
 pub const KIND_FLOWCHART: &str = "блок-схема";
 
-// ─── Парсинг Typst Value → FlowchartSpec ─────────────────────────────────────
+// ─── Parse Typst Value -> FlowchartSpec ─────────────────────────────────────
 
-/// Пробует распознать Typst-`metadata(value)` как описание блок-схемы.
-/// Возвращает `None`, если значение — не словарь, либо `kind` не наш.
+/// Try to interpret a Typst `metadata(value)` as a flowchart specification.
+/// Returns `None` when `value` is not a matching dictionary.
 pub fn flowchart_from_metadata_value(value: &Value) -> Option<FlowchartSpec> {
     let Value::Dict(dict) = value else {
         return None;
@@ -172,9 +156,9 @@ fn dict_get_f64(dict: &Dict, key: &str) -> Option<f64> {
     }
 }
 
-// ─── Эмиссия DrawingML ───────────────────────────────────────────────────────
+// ─── DrawingML Emission ─────────────────────────────────────────────────────
 
-/// Геометрический прямоугольник узла, заранее посчитанный в EMU.
+/// Node rectangle precomputed in EMU coordinates.
 struct NodeBox {
     id: String,
     label: String,
@@ -194,10 +178,9 @@ impl NodeBox {
     }
 }
 
-/// Сборка `<w:p>` со встроенным `<w:drawing>` и группой шейпов.
+/// Build `<w:p>` containing an embedded `<w:drawing>` group of shapes.
 ///
-/// `drawing_id_seed` — стартовый id для `<wp:docPr id="">` / `<wps:cNvPr id="">`;
-/// модуль увеличивает его внутри. Возвращает (xml, использовано_id).
+/// `drawing_id_seed` sets the starting `<wp:docPr>`/`<wps:cNvPr>` id; returns `(xml, ids_used)`.
 pub fn emit_flowchart_paragraph(spec: &FlowchartSpec, drawing_id_seed: u32) -> (String, u32) {
     let cell_w = (spec.cell_w_cm * EMU_PER_CM as f64) as i64;
     let cell_h = (spec.cell_h_cm * EMU_PER_CM as f64) as i64;
@@ -219,7 +202,7 @@ pub fn emit_flowchart_paragraph(spec: &FlowchartSpec, drawing_id_seed: u32) -> (
         });
     }
 
-    // Габариты группы — ограничивающий прямоугольник по всем узлам.
+    // Group bounding box across all nodes.
     let (g_cx, g_cy) = bounding_extent(&boxes);
 
     let mut next_id = drawing_id_seed;
@@ -324,11 +307,8 @@ fn emit_node_shape(buf: &mut String, node: &NodeBox, id: u32) {
     );
 }
 
-/// Соединительная стрелка между двумя узлами. Реализована как
-/// `prstGeom prst="straightConnector1"` с `tailEnd type="triangle"`.
-/// Точки выхода/входа выбираются по доминирующей оси: если центры узлов
-/// разнесены сильнее по вертикали — стрелка идёт сверху→снизу/снизу→сверху,
-/// иначе слева→справа/справа→слева.
+/// Connecting arrow between two nodes using `straightConnector1` and a triangle tail end.
+/// Anchor sides follow the dominant axis (vertical when `|dy| >= |dx|`, else horizontal).
 fn emit_edge_shape(buf: &mut String, from: &NodeBox, to: &NodeBox, id: u32) {
     let (x1, y1, x2, y2) = edge_endpoints(from, to);
     let (off_x, off_y, ext_x, ext_y, flip_h, flip_v) = xfrm_for_line(x1, y1, x2, y2);
@@ -353,12 +333,12 @@ fn emit_edge_shape(buf: &mut String, from: &NodeBox, to: &NodeBox, id: u32) {
     );
 }
 
-/// Подпись на ребре (типичные «да»/«нет» возле ромба).
+/// Optional edge label placed over the connector midpoint.
 fn emit_edge_label(buf: &mut String, from: &NodeBox, to: &NodeBox, label: &str, id: u32) {
     let (x1, y1, x2, y2) = edge_endpoints(from, to);
     let mid_x = (x1 + x2) / 2;
     let mid_y = (y1 + y2) / 2;
-    // Маленький прозрачный шейп под центр подписи.
+    // Small transparent text box centered over the connector midpoint.
     let cx = (1.6 * EMU_PER_CM as f64) as i64;
     let cy = (0.6 * EMU_PER_CM as f64) as i64;
     let x = mid_x - cx / 2;
@@ -390,13 +370,12 @@ fn emit_edge_label(buf: &mut String, from: &NodeBox, to: &NodeBox, label: &str, 
     );
 }
 
-/// Выбирает точку выхода из `from` и точку входа в `to` так, чтобы
-/// стрелка шла «по доминирующей оси» (верт./гориз.).
+/// Choose exit point on `from` and entry point on `to` along the dominant axis.
 fn edge_endpoints(from: &NodeBox, to: &NodeBox) -> (i64, i64, i64, i64) {
     let dx = to.cx_center() - from.cx_center();
     let dy = to.cy_center() - from.cy_center();
     if dy.abs() >= dx.abs() {
-        // Вертикальная доминанта: выход снизу/сверху, вход сверху/снизу.
+        // Vertically dominant: exit bottom/top, enter top/bottom.
         let (y1, y2) = if dy >= 0 {
             (from.y + from.cy, to.y)
         } else {
@@ -413,9 +392,7 @@ fn edge_endpoints(from: &NodeBox, to: &NodeBox) -> (i64, i64, i64, i64) {
     }
 }
 
-/// Преобразует пару точек (x1,y1)→(x2,y2) в DrawingML-`a:xfrm`:
-/// off — левый верхний угол bounding box, ext — размеры, flipH/flipV —
-/// отражения, чтобы направление прямой `straightConnector1` совпало.
+/// Convert endpoints `(x1, y1) -> (x2, y2)` into DrawingML `a:xfrm` offset, extent, and flips.
 fn xfrm_for_line(x1: i64, y1: i64, x2: i64, y2: i64) -> (i64, i64, i64, i64, u8, u8) {
     let off_x = x1.min(x2);
     let off_y = y1.min(y2);

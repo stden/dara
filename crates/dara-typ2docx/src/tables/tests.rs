@@ -24,7 +24,7 @@ mod tests {
         ];
         let w = resolve_widths(&cols, PORTRAIT_USABLE, &[], &[]);
         assert_eq!(w[0], 2000);
-        // (9638 − 2000) поровну между двумя fr → по 3819.
+        // Split (9638 - 2000) evenly between two fr columns -> 3819 each.
         assert_eq!(w[1], w[2]);
         assert!((w[1] as i64 - 3819).abs() <= 1);
     }
@@ -36,14 +36,14 @@ mod tests {
         assert!(w.iter().sum::<u32>() <= PORTRAIT_USABLE);
     }
 
-    // Самая длинная ячейка столбца задаёт ширину Auto-столбца.
+    // The longest cell in the column determines the Auto column width.
     #[test]
     fn auto_column_uses_content_length() {
         let cols = vec![ColSpec::Auto];
         let header = vec![row(&["длинный текст в заголовке"])];
         let body = vec![row(&["кор"])];
         let w = resolve_widths(&cols, PORTRAIT_USABLE, &header, &body);
-        // «длинный текст в заголовке» = 25 знаков × 90 twips под компактный 9 pt стиль.
+        // 25 chars * 90 twips under compact 9 pt style.
         assert_eq!(w[0], 25 * 90);
     }
 
@@ -91,14 +91,14 @@ mod tests {
         assert!(xml.contains("<w:tblGrid>"));
         assert!(xml.contains("<w:cantSplit/>"));
         assert!(xml.contains("Окончание табл. 3.7"));
-        // длинная таблица → несколько <w:tbl> (минимум два)
+        // Long table -> multiple <w:tbl> elements (at least two).
         assert!(xml.matches("<w:tbl>").count() >= 2);
     }
 
     #[test]
     fn keep_next_on_all_rows_except_last_of_part() {
-        // Короткая таблица: одна часть, keepNext на всех строках, кроме
-        // последней, удерживает её на одной странице.
+        // Short table: one part, keepNext on all rows except
+        // the last keeps it on a single page.
         let t = Table {
             number: "3.2".into(),
             columns: vec![ColSpec::Auto; 2],
@@ -110,8 +110,8 @@ mod tests {
             let kn = if keep_next { "<w:keepNext/>" } else { "" };
             format!("<w:p><w:pPr>{kn}</w:pPr>{}</w:p>", cell_text_len(cell))
         });
-        // Строк всего 5 (шапка + номера + 3 тела), последняя — без keepNext.
-        // По 2 ячейки в строке → 8 keepNext (4 строки × 2 ячейки).
+        // 5 rows total (header + numbering + 3 body); the last row has no keepNext.
+        // 2 cells per row -> 8 keepNext (4 rows * 2 cells).
         assert_eq!(xml.matches("<w:keepNext/>").count(), 8);
         assert!(xml.matches("<w:tbl>").count() == 1);
     }
@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn wide_table_needs_landscape() {
-        // Восемь столбцов по 2000 twips → 16000 > 9638 портретных.
+        // Eight columns at 2000 twips each -> 16000 > 9638 portrait usable width.
         let cols = vec![ColSpec::Fixed(2000); 8];
         let t = Table {
             number: "3.1".into(),
@@ -162,8 +162,8 @@ mod tests {
 
     #[test]
     fn three_column_table_with_fraction_stays_portrait() {
-        // Регрессия: Fraction-столбец сжимаем, не должен принудительно
-        // переводить таблицу в альбомную ориентацию.
+        // Regression: a Fraction column is compressible and must not force
+        // the table into landscape orientation.
         let t = Table {
             number: "3.3".into(),
             columns: vec![ColSpec::Auto, ColSpec::Auto, ColSpec::Fraction(1.0)],
@@ -179,7 +179,7 @@ mod tests {
 
     #[test]
     fn unnumbered_long_table_skips_okonchanie() {
-        // Таблица без метки (number == "") не должна выводить «Окончание табл. ».
+        // A table without a label (number == "") must not emit the continuation caption.
         let t = Table {
             number: "".into(),
             columns: vec![ColSpec::Auto; 2],
@@ -191,7 +191,7 @@ mod tests {
             format!("<w:p>{}</w:p>", cell_text_len(cell))
         });
         assert!(!xml.contains("Окончание табл."));
-        // При этом таблица всё равно разбивается на части.
+        // Meanwhile, the table is still split into multiple parts.
         assert!(xml.matches("<w:tbl>").count() >= 2);
     }
 

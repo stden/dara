@@ -1,6 +1,4 @@
-/// Распаковывает контент через типовые обёртки (`text()` → `StyledElem`,
-/// `align(...)` → `AlignElem`, sequence, `block(...)`) и возвращает
-/// первую найденную `TableElem`.
+/// Unwrap common styling/alignment containers and return the first `TableElem` found.
 fn find_table_in_content(content: &Content) -> Option<&typst::model::TableElem> {
     if let Some(t) = content.to_packed::<TableElem>() {
         return Some(t);
@@ -23,10 +21,8 @@ fn find_table_in_content(content: &Content) -> Option<&typst::model::TableElem> 
     None
 }
 
-/// Block-уровневая формула (`$ ... $` в display-режиме) — структурный блок,
-/// который нельзя ронять в `collect_inline` (там она схлопывается в
-/// `plain_text()` без OMML и теряет `<label>`). Inline-формула структурной не
-/// считается.
+/// Display-mode equation (`$ ... $`) is structural so it preserves OMML and `<label>`
+/// rather than flattening via `collect_inline`. Inline equations are non-structural.
 fn is_block_equation(content: &Content) -> bool {
     content
         .to_packed::<EquationElem>()
@@ -46,9 +42,7 @@ fn has_structural_blocks(content: &Content) -> bool {
         || content.is::<GridElem>()
         || content.is::<ImageElem>()
         || content.is::<LineElem>()
-        // Блочная формула и метаданные блок-схемы тоже структурные: иначе
-        // `#text(...)[ $...$ <eq> ]` / styled-обёртка над `#блок-схема(...)`
-        // теряют OMML/шейпы и метку (см. converter/inline.rs, walk.rs).
+        // Block equations and flowchart metadata are structural so styled wrappers keep OMML/shapes.
         || content.is::<MetadataElem>()
         || is_block_equation(content)
     {
@@ -90,7 +84,7 @@ fn has_structural_blocks(content: &Content) -> bool {
     false
 }
 
-/// Подклеить пункт к последнему Block::List подходящего типа.
+/// Append an item to the trailing `Block::List` of matching kind, or open a new list.
 fn append_list_item(out: &mut Vec<Block>, kind: ListKind, item: IrListItem) {
     if let Some(Block::List {
         kind: list_kind,
@@ -108,7 +102,7 @@ fn append_list_item(out: &mut Vec<Block>, kind: ListKind, item: IrListItem) {
     });
 }
 
-/// Собрать ListItem из тела `ListItem`/`EnumItem`.
+/// Build an `IrListItem` from a Typst `ListItem`/`EnumItem` body.
 fn build_list_item(body: &Content) -> IrListItem {
     let mut blocks = Vec::new();
     let mut pending = Vec::new();

@@ -1,10 +1,10 @@
-// ─── Таблица символов Typst → Unicode ────────────────────────────────────
+// ─── Typst -> Unicode symbol lookup table ────────────────────────────────
 
-/// Typst-имя → Unicode-символ. Охватывает основные случаи, встречающиеся в
-/// инженерных ВКР: операторы, отношения, греческие буквы, стрелки.
+/// Typst symbol identifier -> Unicode glyph covering common operators, relations,
+/// Greek letters, differentials, and arrows used in engineering documents.
 pub fn symbol_lookup(name: &str) -> Option<&'static str> {
     Some(match name {
-        // Бинарные операторы
+        // Binary operators
         "times" => "\u{00D7}",
         "cdot" => "\u{22C5}",
         "div" => "\u{00F7}",
@@ -15,7 +15,7 @@ pub fn symbol_lookup(name: &str) -> Option<&'static str> {
         "circ" => "\u{2218}",
         "oplus" => "\u{2295}",
         "otimes" => "\u{2297}",
-        // Отношения
+        // Relations
         "leq" | "le" => "\u{2264}",
         "geq" | "ge" => "\u{2265}",
         "neq" | "ne" => "\u{2260}",
@@ -23,12 +23,12 @@ pub fn symbol_lookup(name: &str) -> Option<&'static str> {
         "equiv" => "\u{2261}",
         "sim" => "\u{223C}",
         "propto" => "\u{221D}",
-        // Стрелки
+        // Arrows
         "arrow" | "arrow.r" => "\u{2192}",
         "arrow.l" => "\u{2190}",
         "arrow.l.r" => "\u{2194}",
         "arrow.r.double" => "\u{21D2}",
-        // Множества
+        // Sets & logic
         "in" => "\u{2208}",
         "notin" => "\u{2209}",
         "subset" => "\u{2282}",
@@ -39,11 +39,11 @@ pub fn symbol_lookup(name: &str) -> Option<&'static str> {
         "forall" => "\u{2200}",
         "exists" => "\u{2203}",
         "infinity" | "infty" => "\u{221E}",
-        // Большие операторы
+        // Large operators
         "sum" => "\u{2211}",
         "prod" => "\u{220F}",
         "integral" | "int" => "\u{222B}",
-        // Греческие (строчные)
+        // Greek lowercase
         "alpha" => "\u{03B1}",
         "beta" => "\u{03B2}",
         "gamma" => "\u{03B3}",
@@ -66,7 +66,7 @@ pub fn symbol_lookup(name: &str) -> Option<&'static str> {
         "chi" => "\u{03C7}",
         "psi" => "\u{03C8}",
         "omega" => "\u{03C9}",
-        // Греческие (заглавные)
+        // Greek uppercase
         "Alpha" => "\u{0391}",
         "Beta" => "\u{0392}",
         "Gamma" => "\u{0393}",
@@ -79,7 +79,7 @@ pub fn symbol_lookup(name: &str) -> Option<&'static str> {
         "Phi" => "\u{03A6}",
         "Psi" => "\u{03A8}",
         "Omega" => "\u{03A9}",
-        // Дифференциалы
+        // Differentials
         "dif" => "d",
         "partial" => "\u{2202}",
         "nabla" => "\u{2207}",

@@ -1,57 +1,16 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// document_builder/headings.rs — эмиссия абзацных конструкций OOXML.
+// document_builder/headings.rs — OOXML paragraph emission.
 //
-// Ответственность файла
-// ---------------------
-// Файл собирает один уровень — «абзац» в терминах Word: w:p с pPr и
-// набором runs. Конкретно:
-//   * `write_heading`        — заголовки h1..h6 (стиль Heading{N}, нумерация
-//                              «ГЛАВА N.» / «N.M.», bookmark для @ref);
-//   * `write_paragraph`      — обычный текст (Normal/Bibitem), управление
-//                              first-line indent и line spacing;
-//   * `write_equation`       — выключная формула с опциональным номером
-//                              «(N.M)» справа;
-//   * `write_list_at`        — рекурсивный обход маркированных/нумерованных
-//                              списков с уровнем `ilvl`;
-//   * `write_caption`        — подписи «Рисунок …» / «Таблица …» по 5-07.
+// Emits paragraph blocks (`w:p` with `w:pPr` and inline runs):
+//   * `write_heading`   — h1..h6 headings (`Heading{N}`, prefixes, `@ref` bookmarks)
+//   * `write_paragraph` — body/bibitem paragraphs, first-line indent, line spacing
+//   * `write_equation`  — display math centered via tab stops with optional `(N.M)`
+//   * `write_list_at`   — recursive bullet/numbered lists with `ilvl`
+//   * `write_caption`   — figure/table captions keeping `CT_PPrBase` element order
 //
-// Ключевые архитектурные решения
-// -----------------------------
-// 1. **Прямой вывод XML строкой.** Никакого DOM/AST для OOXML — мы пишем
-//    в `&mut String`. Это даёт нам полный контроль над порядком атрибутов
-//    и whitespace (важно для пост-проверки .NET-валидатором и для
-//    стабильных диффов docx-strict-eq), и убирает целый класс
-//    проблем «крейт собрал валидный, но не совпадающий с эталоном XML».
-// 2. **Порядок дочерних элементов pPr фиксирован схемой `CT_PPrBase`.**
-//    OOXML-схема описывает строгий sequence: pStyle → keepNext → spacing →
-//    ind → … → jc → … . Перепутали порядок — `OpenXmlValidator` падает с
-//    `Sch_UnexpectedElementContentExpectingComplex`. См. комментарий в
-//    `write_caption`.
-// 3. **Формула с номером — двухколоночная таблица без видимых границ.**
-//    Альтернатива — табстопы (`<w:tabs>` + `<w:tab/>`-разделитель). Tabs
-//    в Word ломаются, если строка формулы переносится, потому что OMML —
-//    inline-объект, а tab-stop живёт в свойствах абзаца. Таблица решает
-//    задачу однозначно: левая ячейка центрирует формулу, правая прижимает
-//    «(N.M)» к правому краю, `cantSplit` не даёт разорвать пару между
-//    страницами. Ширина правой ячейки — фиксированная (`NUMBER_WIDTH_TWIPS`).
-// 4. **Шаблон таблицы — константа со «placeholder»-ами `{0}/{1}/{2}`,
-//    подменяемыми через `replace`.** Это «формат-без-format!()», потому что
-//    шаблон содержит фигурные скобки внутри XML-атрибутов; `format!` пришлось
-//    бы экранировать `{{`/`}}` десятки раз. Менее идиоматично, чем
-//    `write!`, но читается легко.
-// 5. **Нумерация в счётчиках Builder, а не в IR.** `current_chapter` и
-//    `current_section` живут в `Builder`, потому что глобальное состояние
-//    рендера естественно течёт через единственный экземпляр; класть это в
-//    IR пришлось бы из-за прохода `numbering::assign_numbers`, но он
-//    уже наполняет `number: Some(...)` для рисунков/таблиц/формул, а
-//    префиксы заголовков считаются на месте эмиссии (исторически — чтобы
-//    отлавливать `numbered=false` через service-эвристику без второго
-//    прохода).
-// 6. **Приложения выравниваются по правому краю** (`is_appendix_marker`):
-//    5-07 предписывает «Приложение А» справа, далее с новой строки —
-//    название по центру; эта проверка нужна только для первого абзаца
-//    приложения и опирается на текст («начинается с „Приложение “ и без
-//    тире» — тире появилось бы при числовой нумерации, а буква одна).
+// Builder tracks `current_chapter`/`current_section` in emission order, writes raw
+// XML into `&mut String` for strict OOXML child ordering (`pStyle -> keepNext ->
+// spacing -> ind -> jc`), and right-aligns standalone appendix markers.
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn write_heading(
@@ -99,12 +58,9 @@ fn write_heading(
                 Some(format!("ГЛАВА {}. ", b.current_chapter))
             }
             2 => {
-                // Зеркалит numbering::assign_numbers (numbering.rs): счётчик
-                // параграфа шагает для ЛЮБОГО нумерованного заголовка уровня 2,
-                // и префикс — «{глава}.{параграф}.» даже при current_chapter==0.
-                // Иначе тело документа («без номера») и TOC/@ref («0.N»)
-                // разойдутся. В реальной ВКР § всегда внутри главы, поэтому в
-                // обычном пути поведение не меняется.
+                // Mirror `numbering::assign_numbers`: advance section counter for every numbered
+                // H2 heading (emitting `{chapter}.{section}. ` even when `chapter == 0`) so
+                // body prefixes match TOC and `@ref` numbers.
                 b.current_section += 1;
                 Some(format!("{}.{}. ", b.current_chapter, b.current_section))
             }
@@ -191,16 +147,13 @@ fn runs_plain_text(runs: &[Run]) -> String {
     out
 }
 
-/// Общие свойства абзаца для формул и колонок таблицы формул:
-/// одинарные spacing'и + сброс отступа красной строки. Выравнивание —
-/// отдельный enum-аргумент.
+/// Shared paragraph spacing properties (0pt/6pt spacing + zero first-line indent)
+/// for equation paragraphs.
 const EQUATION_PARA_PROPS: &str =
     "<w:spacing w:before=\"120\" w:after=\"120\" w:line=\"360\" w:lineRule=\"auto\"/>\
      <w:ind w:firstLine=\"0\"/>";
 
-/// Формула без номера — всегда центрированный абзац. Нумерованный
-/// вариант строится отдельно через табуляторы (см. `write_equation`),
-/// поэтому отдельного выравнивания «вправо» здесь не требуется.
+/// Unnumbered equations use a centered paragraph (numbered equations use tab stops).
 fn open_equation_paragraph(s: &mut String, style: &str) {
     let _ = write!(
         s,
@@ -209,15 +162,11 @@ fn open_equation_paragraph(s: &mut String, style: &str) {
 }
 
 fn write_equation_math(s: &mut String, math: &crate::math_handler::MathNode) {
-    // Единственный слой — видимый редактируемый OMML. Прежний дублирующий
-    // текстовый слой убран: `<w:vanish/>` не скрывает Office Math, поэтому
-    // формула печаталась дважды (плоский текст + сама формула).
+    // Emit only editable Office Math (OMML); a vanish plain-text duplicate would render twice.
     s.push_str(&math.to_omml_inline());
 }
 
-/// Оборачивает запись `inner` в bookmarkStart/End, если задан label.
-/// Без label — просто вызывает inner. Унифицирует ветви, которые раньше
-/// дублировали bookmark-логику вокруг OMML.
+/// Wrap `inner` in `bookmarkStart`/`bookmarkEnd` when `label` is present.
 fn with_optional_bookmark(
     s: &mut String,
     label: Option<&str>,
@@ -247,7 +196,7 @@ fn write_equation(
         None => label.map(|l| format!("({l})")).unwrap_or_default(),
     };
 
-    // Случай 1: формула без номера — просто центрированный абзац.
+    // Case 1: unnumbered equation -> simple centered paragraph.
     if num_text.is_empty() {
         open_equation_paragraph(s, "Equation");
         with_optional_bookmark(s, label, b, |s| write_equation_math(s, math));
@@ -255,12 +204,8 @@ fn write_equation(
         return;
     }
 
-    // Случай 2: формула + номер «(N.M)» — ОДИН абзац с двумя табуляторами,
-    // как в принятом эталоне ВКР: центр-таб выносит формулу на середину
-    // строки, правый таб прижимает номер к правому полю. Это нативная
-    // типографика Word (jc=left + tabs), без таблицы-обёртки: прежняя
-    // эмиссия безрамочным `<w:tbl>` плодила десятки лишних «таблиц»,
-    // расходящихся с эталоном (107 против 30).
+    // Case 2: numbered equation -> single paragraph with center + right tab stops so the
+    // formula centers and `(N.M)` aligns flush-right without extra wrapper tables.
     const CENTER_TAB_TWIPS: u32 = TEXT_WIDTH_TWIPS / 2;
     let _ = write!(
         s,
@@ -303,9 +248,7 @@ fn write_list_at(s: &mut String, kind: ListKind, items: &[ListItem], ilvl: u32, 
 }
 
 fn write_caption(s: &mut String, prefix: &str, runs: &[Run], label: Option<&str>, b: &mut Builder) {
-    // Порядок child-элементов pPr фиксирован схемой OOXML (CT_PPrBase):
-    // pStyle → keepNext → ... → spacing → ind → ... → jc. keepNext в конце —
-    // Sch_UnexpectedElementContentExpectingComplex в .NET-валидаторе.
+    // OOXML `CT_PPrBase` requires: `pStyle -> keepNext -> spacing -> ind -> jc`.
     s.push_str("<w:p><w:pPr><w:pStyle w:val=\"Caption\"/><w:keepNext/>");
     if prefix.starts_with("Таблица") {
         s.push_str(

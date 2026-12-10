@@ -4,8 +4,8 @@
             blocks: vec![Block::Table {
                 header: crate::tables::TableHeader::Present,
                 borders: crate::tables::TableBorders::Visible,
-                // tables::Table добавляет строку нумерации столбцов после шапки,
-                // поэтому 2 строки IR → 3 строки в OOXML (шапка + нумерация + тело).
+                // `tables::Table` adds a column-numbering row after the header,
+                // so 2 IR rows -> 3 OOXML rows (header + numbering + body).
                 columns: vec![],
                 rows: vec![vec![cell("A"), cell("B")], vec![cell("1"), cell("2")]],
                 caption: Some(vec![Run::text("Подпись")]),
@@ -15,12 +15,12 @@
         };
         let bytes = build_docx(&doc).unwrap();
         let xml = read_part(&bytes, "word/document.xml");
-        // шапка + строка нумерации + одна строка тела = 3 строки
+        // Header + numbering row + one body row = 3 rows.
         assert_eq!(xml.matches("<w:tr>").count(), 3);
-        // 3 строки × 2 столбца = 6 ячеек
+        // 3 rows * 2 columns = 6 cells.
         assert_eq!(xml.matches("<w:tc>").count(), 6);
-        // Новый рендерер использует единый стиль TableCell (шапка выделяется
-        // полужирным через форматирование run-ов, а не через стиль параграфа).
+        // The new renderer uses the unified TableCell style (the header is styled
+        // bold via run formatting rather than via paragraph style).
         assert!(xml.contains("<w:pStyle w:val=\"TableCell\"/>"));
     }
 
@@ -40,13 +40,13 @@
         let bytes = build_docx(&doc).unwrap();
         let xml = read_part(&bytes, "word/document.xml");
 
-        // Модуль tables использует cantSplit для каждой строки и tblHeader
-        // для повторяющейся шапки на стыках страниц.
+        // The tables module uses cantSplit for every row and tblHeader
+        // for a repeating header across page breaks.
         assert!(
             xml.contains("<w:cantSplit/>"),
             "каждая строка таблицы должна запрещать разрыв между страницами: {xml}"
         );
-        // 3 строки (шапка + нумерация + тело) → 3 cantSplit
+        // 3 rows (header + numbering + body) -> 3 cantSplit elements.
         assert_eq!(
             xml.matches("<w:cantSplit/>").count(),
             3,
@@ -139,8 +139,8 @@
             widths[1] > widths[0],
             "длинная текстовая колонка должна быть шире короткой: {widths:?}"
         );
-        // Auto-столбцы: сумма равна натуральным ширинам (≤ PORTRAIT_USABLE),
-        // точная сумма зависит от длин текста, а не от полной ширины листа.
+        // Auto columns: the sum equals natural widths (<= PORTRAIT_USABLE);
+        // the exact sum depends on text lengths rather than the full page width.
         assert!(
             widths.iter().sum::<u32>() <= crate::tables::PORTRAIT_USABLE,
             "сумма ширин не должна превышать ширину текстового поля: {widths:?}"

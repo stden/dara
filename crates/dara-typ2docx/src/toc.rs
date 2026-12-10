@@ -1,30 +1,22 @@
-//! Генерация Table of Contents (Оглавление) для DOCX.
+//! Table of Contents (TOC) generation for `.docx`.
 //!
-//! По мотивам `tools/typst2docx/toc.py`. В Word оглавление — это
-//! `<w:fldChar w:fldCharType="begin">` + инструкция-поле `TOC \o "1-3" \h \z \u`,
-//! которое Word при открытии перерисовывает в живые ссылки. Чтобы заполнение
-//! было видно ещё до первого «Update Field», мы перечисляем заголовки явными
-//! абзацами с гиперссылками на bookmark’и.
+//! Word models a TOC as `<w:fldChar w:fldCharType="begin">` + field instruction
+//! `TOC \o "1-3" \h \z \u`, refreshed into live links on document open. To make the
+//! entries visible before an initial "Update Field", we also emit explicit
+//! paragraphs linked to heading bookmarks.
 //!
-//! Этот модуль делает две вещи:
-//! 1. Возвращает список TOC-записей (`collect_toc_entries`) — заголовки 1–3
-//!    уровня в порядке появления, с разрешённым номером `1.2.3`, текстом и
-//!    меткой bookmark’а.
-//! 2. Эмитирует кусок OOXML, который кладётся в начало body
-//!    (после титульного листа, перед основным содержанием) — пока заглушка
-//!    из одного абзаца с заголовком «СОДЕРЖАНИЕ». Полная реализация
-//!    появится после интеграции с `document_builder::DocxBuilder`.
+//! Responsibilities:
+//! 1. [`collect_toc_entries`] collects level 1-3 headings in document order with
+//!    resolved numbers (`1.2.3`), titles, and bookmark targets.
+//! 2. The document builder emits the OOXML TOC paragraphs using those entries.
 
 use crate::ir::{Block, Document, Run};
 use crate::numbering::NumberingState;
 
-/// Одна запись содержания: уровень, номер (`1.2`), текст заголовка
-/// и имя bookmark’а в DOCX.
+/// Single TOC entry holding heading level, formatted number (`1.2`), text, and bookmark name.
 ///
-/// `page` — номер страницы после layout. `None` означает «PAGEREF
-/// останется с cached "1"», что вынудит читателя нажать F9 или поставить
-/// LibreOffice `update_fields`. `Some(n)` — TOC валиден сразу при
-/// открытии файла без post-processing.
+/// `page` is populated after layout; `None` falls back to cached `"1"` in PAGEREF fields,
+/// whereas `Some(n)` makes the TOC accurate immediately on open.
 #[derive(Debug, Clone)]
 pub struct TocEntry {
     pub level: u8,
@@ -34,9 +26,8 @@ pub struct TocEntry {
     pub page: Option<u32>,
 }
 
-/// Собрать TOC из заголовков уровня 1–3. Если задан `layout`, для
-/// каждого heading'а с label-ом подставляется реальный номер страницы;
-/// иначе `entry.page = None` и writer выведет cached "1".
+/// Collect TOC entries from headings of level 1-3. Uses real page numbers from `layout`
+/// when available; otherwise leaves `entry.page = None` so writers emit cached `"1"`.
 pub fn collect_toc_entries(
     doc: &Document,
     state: &NumberingState,
@@ -116,7 +107,7 @@ mod tests {
         assert_eq!(toc.len(), 2);
         assert_eq!(toc[0].number, "1");
         assert_eq!(toc[1].number, "1.1");
-        // Без `layout` номера страниц не заполняем — writer выведет cached "1".
+        // Without `layout`, page numbers remain `None` and writers emit cached "1".
         assert_eq!(toc[0].page, None);
         assert_eq!(toc[1].page, None);
     }

@@ -216,8 +216,8 @@
         };
         let bytes = build_docx(&doc).unwrap();
         let xml = read_part(&bytes, "word/document.xml");
-        // tables::Table эмитирует nil с дополнительными атрибутами
-        // (w:sz, w:space, w:color), поэтому проверяем только значение.
+        // `tables::Table` emits `nil` with extra attributes (`w:sz`, `w:space`, `w:color`),
+        // so assert only on the border value.
         assert!(
             xml.contains("w:val=\"nil\""),
             "ожидается nil-граница: {xml}"

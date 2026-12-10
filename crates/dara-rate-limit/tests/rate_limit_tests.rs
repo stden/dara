@@ -186,6 +186,20 @@ fn gcra_keyed_limiter_enforces_quota_evicts_expired_and_caps_memory() {
 
 #[tokio::test]
 async fn axum_middleware_sets_rate_limit_headers_and_429_problem_details() {
+    struct NoopLog;
+    impl tracing::log::Log for NoopLog {
+        fn enabled(&self, _metadata: &tracing::log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, record: &tracing::log::Record<'_>) {
+            let _ = record.args().to_string();
+        }
+        fn flush(&self) {}
+    }
+    static NOOP_LOG: NoopLog = NoopLog;
+    let _ = tracing::log::set_logger(&NOOP_LOG);
+    tracing::log::set_max_level(tracing::log::LevelFilter::Trace);
+
     let cfg = RateLimitConfig::try_new(2, Duration::from_secs(10)).unwrap();
     let limiter = Arc::new(IpRateLimiter::new(cfg));
     let state = RateLimitState::new(limiter, ProxyTrust::ForwardedHeadersOnly);
@@ -355,32 +369,7 @@ async fn axum_middleware_sets_rate_limit_headers_and_429_problem_details() {
         fn enter(&self, _span: &tracing::span::Id) {}
         fn exit(&self, _span: &tracing::span::Id) {}
     }
-    struct NoopLog;
-    impl tracing::log::Log for NoopLog {
-        fn enabled(&self, _metadata: &tracing::log::Metadata<'_>) -> bool {
-            true
-        }
-        fn log(&self, _record: &tracing::log::Record<'_>) {}
-        fn flush(&self) {}
-    }
-    static NOOP_LOG: NoopLog = NoopLog;
-
-    let _ = tracing::log::set_logger(&NOOP_LOG);
-    tracing::log::set_max_level(tracing::log::LevelFilter::Trace);
-    let no_sub = tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::default());
-    assert_eq!(
-        shared_app
-            .clone()
-            .oneshot(Request::builder().uri("/x").body(Body::empty()).unwrap())
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::TOO_MANY_REQUESTS
-    );
-    drop(no_sub);
-    tracing::log::set_max_level(tracing::log::LevelFilter::Off);
-
-    let _trace_guard = tracing::subscriber::set_default(TraceAll);
+    let _ = tracing::subscriber::set_global_default(TraceAll);
 
     assert_eq!(
         shared_app

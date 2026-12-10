@@ -32,8 +32,7 @@ fn build_table_model(
         (Vec::new(), to_rows(rows, TableRowKind::Body))
     };
 
-    // Если спецификации столбцов не заданы (пустой срез), используем Auto
-    // по числу столбцов в первой строке.
+    // Default to `Auto` columns based on the first row width when unspecified.
     let cols_owned: Vec<crate::tables::ColSpec>;
     let effective_columns: &[crate::tables::ColSpec] = if columns.is_empty() {
         let n = rows.first().map(Vec::len).unwrap_or(1).max(1);
@@ -55,11 +54,8 @@ fn build_table_model(
 fn write_table(s: &mut String, table: &crate::tables::Table, b: &mut Builder) {
     use crate::tables::{Cell, TableBorders};
 
-    // Рендерер ячейки: абзац стиля TableCell с выравниванием ячейки.
-    // Замыкание FnMut держит &mut Builder для write_runs; to_docx_xml
-    // вызывает его строго последовательно. Флаг keep_next добавляет
-    // <w:keepNext/> сразу после w:pStyle (порядок CT_PPr: pStyle →
-    // keepNext → … → jc), чтобы строки части таблицы не разрывались.
+    // Render each cell as a styled paragraph; `keep_next` emits `<w:keepNext/>` right after `w:pStyle`
+    // (following `CT_PPr` ordering) to keep multi-row table sections together.
     let layout_grid = table.borders == TableBorders::Hidden;
     let title_page_layout = b.on_title_page && layout_grid;
     let mut render_cell = |cell: &Cell, keep_next: bool| -> String {

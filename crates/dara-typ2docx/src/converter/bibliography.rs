@@ -1,8 +1,6 @@
-/// Заглушка-аккумулятор: чтобы документ публично экспонировал функцию
-/// получения BibEntry из Content (если в проекте задействован
-/// `#bibitem("k", [...])`). Сейчас bibitem не моделируется в typst-library
-/// напрямую — мы используем регулярное выражение по тексту в build.sh
-/// перед вызовом компилятора. Этот тип оставлен для будущей расширяемости.
+/// Reserved extension hook for building a `BibEntry` directly from Typst `Content`
+/// (if `#bibitem("k", [...])` is ever modeled as a native element rather than
+/// extracted during source preprocessing). Kept for future extensibility.
 #[allow(dead_code)]
 pub fn bibentry_from_args(_key: &str, _body: &Content) -> Option<BibEntry> {
     None

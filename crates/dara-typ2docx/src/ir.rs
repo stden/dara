@@ -1,20 +1,18 @@
-//! Внутреннее представление документа (IR).
+//! Intermediate Representation (IR) of a document.
 //!
-//! Парсер Typst приводит всё содержимое к этому набору блоков, а билдер
-//! .docx читает только его. Такое разделение упрощает тестирование и
-//! позволяет подменять backend (PDF/HTML/Markdown) без переписывания
-//! логики обхода Content.
+//! The Typst walker normalizes all content into these blocks, and `.docx`
+//! builders read only this IR so emitters stay isolated from Typst internals.
 
 use crate::math_handler::MathNode;
 use crate::tables::{ColSpec, TableBorders, TableHeader};
 
-/// Документ = последовательность блоков верхнего уровня.
+/// Document: ordered sequence of top-level blocks.
 #[derive(Debug, Default, Clone)]
 pub struct Document {
     pub blocks: Vec<Block>,
 }
 
-/// Горизонтальное выравнивание абзаца.
+/// Horizontal paragraph alignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Align {
     #[default]
@@ -24,7 +22,7 @@ pub enum Align {
     Both,
 }
 
-/// Тип списка в Typst/OOXML DSL.
+/// List kind in the Typst/OOXML model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ListKind {
     #[default]
@@ -48,118 +46,103 @@ impl ListKind {
     }
 }
 
-/// Один пункт списка может содержать вложенный список (UL/OL) или
-/// просто текст. Поэтому `ListItem` — это дерево.
+/// One list item may contain a nested UL/OL list or plain runs, forming a tree.
 #[derive(Debug, Clone, Default)]
 pub struct ListItem {
     pub runs: Vec<Run>,
-    /// Вложенные подпункты (для иерархических списков). При выводе в OOXML
-    /// уровень `ilvl` определяется глубиной рекурсии.
+    /// Nested sub-items for hierarchical lists (`ilvl` comes from recursion depth in OOXML).
     pub children: Vec<ListItem>,
-    /// Если задано — этот пункт сам открывает вложенный список другого типа
-    /// (ordered ↔ unordered). Если None — наследует от родителя.
+    /// Explicit list kind when this item opens a sub-list of a different type;
+    /// `None` inherits the parent list kind.
     pub child_list_kind: Option<ListKind>,
 }
 
-/// Колонка таблицы — текст + горизонтальное выравнивание.
+/// Table cell containing inline runs and horizontal alignment.
 #[derive(Debug, Clone)]
 pub struct TableCell {
     pub runs: Vec<Run>,
     pub align: Align,
 }
 
-/// Источник в библиографии (`#bibitem("key", [body])`).
+/// Bibliography source entry (`#bibitem("key", [body])`).
 #[derive(Debug, Clone)]
 pub struct BibEntry {
     pub key: String,
     pub runs: Vec<Run>,
 }
 
-/// Блоки верхнего уровня документа.
+/// Top-level document block.
 #[derive(Debug, Clone)]
 pub enum Block {
-    /// Заголовок уровня 1..6. `label` — Typst-метка `<...>` (используется
-    /// для ссылок и нумерации).
+    /// Heading of level `1..=6`. `label` is a Typst `<...>` label for cross-references and numbering.
     Heading {
         level: u8,
         runs: Vec<Run>,
         label: Option<String>,
-        /// Если у заголовка явно отключена нумерация (`numbering: none`),
-        /// мы не повышаем счётчик главы.
+        /// When `false` (`numbering: none`), the chapter counter is not incremented.
         numbered: bool,
     },
-    /// Обычный абзац.
+    /// Standard text paragraph.
     Paragraph { runs: Vec<Run>, align: Align },
-    /// Выключная (центрированная) формула. `label` — метка Typst.
-    /// `number` — строковое представление номера для подстановки в скобки
-    /// «(N.M)»; заполняется проходом нумерации даже если у формулы нет
-    /// `label` — это позволяет автору ссылаться по `@eq_*`, а блок-формуле
-    /// без метки получать номер в правом столбце.
+    /// Centered display equation with optional Typst `label` and `(N.M)` `number`.
+    /// `number` is populated by the numbering pass even without a `label` so unlabeled
+    /// equations still receive right-aligned numbers in the equation table.
     Equation {
         math: MathNode,
         label: Option<String>,
         number: Option<String>,
     },
-    /// Маркированный или нумерованный список.
+    /// Bulleted or numbered list.
     List {
         kind: ListKind,
         items: Vec<ListItem>,
     },
-    /// Таблица (прямоугольная). Первая строка считается шапкой при
-    /// `TableHeader::Present`. `TableBorders::Hidden` — это таблица для
-    /// вёрстки (Typst `#grid()` или `#table(stroke: none)`), у которой
-    /// границы не рисуются. Влияет только на финальный OOXML, не на отбор данных.
+    /// Rectangular table. Row 0 is treated as a header when `header == TableHeader::Present`.
+    /// `TableBorders::Hidden` represents borderless layout tables (`#grid()` or
+    /// `#table(stroke: none)`) and affects only OOXML styling.
     Table {
         header: TableHeader,
         borders: TableBorders,
-        /// Спецификации ширин столбцов из Typst `columns:`.
+        /// Column width specifications from Typst `columns:`.
         columns: Vec<ColSpec>,
         rows: Vec<Vec<TableCell>>,
         caption: Option<Vec<Run>>,
         label: Option<String>,
-        /// Номер таблицы для подписи «Таблица N.M – …»; заполняется
-        /// проходом нумерации, даже когда у таблицы нет `label` (например,
-        /// одиночные таблицы в учебных образцах). `None` — таблица не
-        /// учитывается в нумерации (нет ни caption, ни label).
+        /// Formatted table number filled by the numbering pass even when unlabeled;
+        /// `None` excludes captionless, unlabeled tables from numbering.
         number: Option<String>,
     },
-    /// Фигура — блок с подписью.
+    /// Captioned figure block.
     Figure {
         caption: Option<Vec<Run>>,
         body: Vec<Block>,
         label: Option<String>,
-        /// Номер рисунка для подписи «Рисунок N.M – …»; заполняется
-        /// проходом нумерации даже без `label`.
+        /// Formatted figure number filled by the numbering pass even when unlabeled.
         number: Option<String>,
     },
-    /// Изображение: путь нужен для описания и SVG→PNG fallback, байты — для
-    /// упаковки в `word/media/imageN.<ext>` при полноценном backend.
+    /// Embedded image: `source_path` identifies the asset (and SVG->PNG fallback),
+    /// while `bytes` are packed into `word/media/imageN.<ext>`.
     Image {
         source_path: String,
         alt: Option<String>,
         extension: String,
         bytes: Vec<u8>,
     },
-    /// Жёсткий разрыв страницы (`#pagebreak()`).
+    /// Explicit page break (`#pagebreak()`).
     PageBreak,
-    /// Горизонтальная линия (`#line(length: 100%)`) — используется в
-    /// титульном листе кафедрального шаблона.
+    /// Horizontal rule (`#line(length: 100%)`), e.g. on title-page signature lines.
     HorizontalRule,
-    /// Запись библиографии.
+    /// Bibliography item.
     BibItem(BibEntry),
-    /// Оглавление (Word-поле TOC). Глубина — сколько уровней включать
-    /// (1..=6). Пустой `title_runs` означает «без заголовка» (как
-    /// `#outline(title: none)`); если задано — выводится отдельным
-    /// центрированным абзацем перед самим полем.
+    /// Table of Contents (Word TOC field) with depth `1..=6`. Empty `title_runs`
+    /// means no heading (`#outline(title: none)`); non-empty renders centered above the field.
     Toc { title_runs: Vec<Run>, depth: u8 },
-    /// Блок-схема: набор геометрических узлов и направленных связей,
-    /// эмитируемых нативными DrawingML-шейпами в Word (без растеризации
-    /// в PNG). Координаты узлов задаются автором явно — без авто-лайаута.
-    /// Оборачивание `#figure(...)` снаружи добавит подпись «Рисунок N — …».
+    /// Flowchart encoded as DrawingML shapes with explicit author coordinates
+    /// (wrapped in `#figure(...)` for figure captioning).
     Flowchart(FlowchartSpec),
 }
 
-/// Геометрия узла блок-схемы (преобразуется в `a:prstGeom prst="..."`).
+/// Geometry preset of a flowchart node (`a:prstGeom prst="..."`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FlowchartShape {
     #[default]
@@ -181,10 +164,9 @@ impl FlowchartShape {
         }
     }
 
-    /// Названный конструктор по имени-алиасу (RU/EN, без учёта регистра).
-    /// Намеренно не реализует `std::str::FromStr`, чтобы возвращать `None`,
-    /// а не `Err`, для неизвестных алиасов — это удобнее на стороне walker'а,
-    /// где «нераспознанная форма» означает «дефолт rect», а не «ошибка».
+    /// Named alias constructor (RU/EN, case-insensitive). Intentionally returns
+    /// `Option` instead of implementing `FromStr` so unknown shape aliases cleanly
+    /// default to `Rect` in the walker rather than failing compilation.
     pub fn parse_alias(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "rect" | "прямоугольник" | "действие" | "процесс" => {
@@ -231,15 +213,10 @@ pub struct FlowchartSpec {
     pub cell_h_cm: f64,
 }
 
-/// Run — фрагмент абзаца с единым форматированием или специальным смыслом.
-/// Начертание текстового run-а.
+/// Style flags for a text [`Run`].
 ///
-/// Enum, а не пара `(bold: bool, italic: bool)`: компилятор не путает
-/// две соседних bool-переменных в шестиаргументных сигнатурах вида
-/// `write_text_run(s, text, bold, italic, size, hyperlink_style)` —
-/// до рефакторинга вызовы вида `write_text_run(..., italic, bold, ...)`
-/// компилировались тихо. Правило `feedback_rust_enum_maximalism` в
-/// памяти агента.
+/// Using an enum instead of `(bold: bool, italic: bool)` prevents callers from
+/// accidentally swapping adjacent booleans at multi-argument call sites.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum TextStyle {
     #[default]
@@ -254,8 +231,7 @@ pub enum TextStyle {
 }
 
 impl TextStyle {
-    /// Восстановить enum из двух булевых флагов — для участков на
-    /// границе с Typst-API (`StrongElem` + `EmphElem`).
+    /// Construct from Typst bold/italic flags (`StrongElem` / `EmphElem`).
     pub fn from_flags(bold: bool, italic: bool) -> Self {
         Self::from_flags_with_underline(bold, italic, false)
     }
@@ -297,17 +273,17 @@ impl TextStyle {
         )
     }
 
-    /// Добавить bold-флаг (для рекурсивного захода в `StrongElem`).
+    /// Enable bold styling (when entering `StrongElem`).
     pub fn with_bold(self) -> Self {
         Self::from_flags_with_underline(true, self.is_italic(), self.is_underline())
     }
 
-    /// Добавить italic-флаг (для рекурсивного захода в `EmphElem`).
+    /// Enable italic styling (when entering `EmphElem`).
     pub fn with_italic(self) -> Self {
         Self::from_flags_with_underline(self.is_bold(), true, self.is_underline())
     }
 
-    /// Добавить underline-флаг (для полей титульного листа).
+    /// Enable underline styling (used for title-page form lines).
     pub fn with_underline(self) -> Self {
         Self::from_flags_with_underline(self.is_bold(), self.is_italic(), true)
     }
@@ -318,28 +294,23 @@ pub enum Run {
     Text {
         text: String,
         style: TextStyle,
-        /// Кегль в половинках пункта (`<w:sz>`): `Some(60)` — 30 pt.
-        /// `None` — кегль наследуется от стиля абзаца (тело — 14 pt).
+        /// Font size in half-points (`<w:sz>`): e.g. `Some(60)` means 30 pt.
+        /// `None` inherits the paragraph style font size (14 pt body).
         size: Option<u32>,
     },
-    /// Текст с моноширинным форматированием (Typst `\`code\`` / `raw`).
+    /// Monospace inline code (`\`code\`` / `raw`).
     Code(String),
-    /// Inline-формула внутри строки — эмитируется как `<m:oMath>` в том же
-    /// абзаце.
+    /// Inline math emitted as `<m:oMath>` within the paragraph.
     InlineMath(MathNode),
-    /// Жёсткий перенос строки (Typst `\`).
+    /// Hard line break (Typst `\`).
     LineBreak,
-    /// Гиперссылка — внешний URL с человекочитаемой подписью.
+    /// Hyperlink to an external URL with formatted child runs.
     Hyperlink { url: String, body: Vec<Run> },
-    /// Ссылка на метку внутри документа (`@label`). Текст подбирается на
-    /// этапе рендеринга через карту меток (см. `numbering`).
+    /// Internal cross-reference (`@label`), resolved via the `numbering` label map.
     Ref { target: String },
-    /// Цитата на источник (`#cite(<key>)` / `@key`). Рендерится как `[N]`
-    /// после прохода numbering, а до этого — placeholder.
+    /// Bibliography citation (`#cite(<key>)` / `@key`), rendered as `[N]` after numbering.
     Cite { key: String },
-    /// Группа цитат (одна `#src(<a>, <b>, <c>)` запись). Рендерится как
-    /// `[N1, N2, N3]`, где каждое число — отдельная гиперссылка на свой
-    /// bibitem. До прохода numbering — placeholder.
+    /// Grouped citations (e.g. `#src(<a>, <b>)`), rendered as `[N1, N2]` with per-item links.
     CiteGroup { keys: Vec<String> },
 }
 
@@ -366,8 +337,7 @@ impl Run {
         }
     }
 
-    /// Гиперссылка с подписью, совпадающей с URL — типичный случай для
-    /// auto-link'ов из библиографии. Подпись — один `Run::Text`.
+    /// Hyperlink whose anchor label equals the target URL (common for bibliography URLs).
     pub fn hyperlink_url(url: impl Into<String>) -> Self {
         let url = url.into();
         Self::Hyperlink {

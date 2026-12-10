@@ -15,8 +15,8 @@ use url::Url;
 use crate::{
     config::{OidcConfig, OidcError},
     cookies::{
-        build_cookie_header, ct_eq, pkce_s256_challenge, random_token_with, read_cookie,
-        SessionManager,
+        build_cookie_header, ct_eq, pkce_s256_challenge, random_token, random_token_with,
+        read_cookie, SessionManager,
     },
     extractors::CurrentUser,
     jwks::JwksVerifier,
@@ -30,7 +30,7 @@ pub struct OidcState {
     pub sessions: SessionManager,
     pub jwks: JwksVerifier,
     pub http: reqwest::Client,
-    rng: RngFillFn,
+    rng: Option<RngFillFn>,
 }
 
 impl OidcState {
@@ -47,7 +47,7 @@ impl OidcState {
                     sessions,
                     jwks,
                     http,
-                    rng: Arc::new(|buf| getrandom::getrandom(buf).map_err(|e| e.to_string())),
+                    rng: None,
                 }
             })
             .map_err(OidcError::from)
@@ -59,8 +59,15 @@ impl OidcState {
     where
         F: Fn(&mut [u8]) -> Result<(), String> + Send + Sync + 'static,
     {
-        self.rng = Arc::new(rng);
+        self.rng = Some(Arc::new(rng));
         self
+    }
+
+    fn next_token(&self) -> Result<String, OidcError> {
+        match &self.rng {
+            Some(rng) => random_token_with(|buf| rng(buf)),
+            None => random_token(),
+        }
     }
 }
 
@@ -75,9 +82,9 @@ pub fn oidc_router<S>(state: Arc<OidcState>) -> Router<S> {
 }
 
 async fn login_start(State(state): State<Arc<OidcState>>) -> Result<Response, OidcError> {
-    let csrf_state = random_token_with(|buf| (state.rng)(buf))?;
-    let nonce = random_token_with(|buf| (state.rng)(buf))?;
-    let pkce_verifier = random_token_with(|buf| (state.rng)(buf))?;
+    let csrf_state = state.next_token()?;
+    let nonce = state.next_token()?;
+    let pkce_verifier = state.next_token()?;
     let challenge = pkce_s256_challenge(&pkce_verifier);
 
     let mut auth_url = Url::parse(&state.config.endpoints.authorization_url)

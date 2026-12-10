@@ -1,13 +1,12 @@
-// ── Размер шрифта (#text(size:)) ─────────────────────────────────────
+// ── Font size (#text(size:)) ───────────────────────────────────────────
 //
-// На титульном листе ВКР кегли различаются (шапка 10 pt, «БАКАЛАВРСКАЯ
-// РАБОТА» 30 pt, тема 16 pt — как в образцах кафедры 2023–2025).
-// Поэтому конвертер обязан переносить явный `#text(size:)` в run-property
-// `<w:sz>` / `<w:szCs>` (в половинках пункта).
+// Thesis title pages vary font sizes across sections (10 pt header, 30 pt main
+// title, 16 pt topic). The converter must forward explicit `#text(size:)` into
+// run properties `<w:sz>` / `<w:szCs>` (measured in half-points).
 
 #[test]
 fn explicit_text_size_emits_w_sz() {
-    // 18 pt → 36 половинок пункта.
+    // 18 pt -> 36 half-points.
     let docx = compile_src("#text(size: 18pt)[Крупный заголовок]\n\nОбычный текст.");
     let xml = read_document_xml(&docx);
     assert!(
@@ -34,7 +33,7 @@ fn explicit_text_weight_emits_bold_run() {
 
 #[test]
 fn nested_text_size_overrides_outer() {
-    // Вложенный #text(size:) переопределяет внешний.
+    // Nested #text(size:) overrides the outer one.
     let docx = compile_src("#text(size: 30pt)[Большой #text(size: 10pt)[маленький] снова большой]");
     let xml = read_document_xml(&docx);
     assert!(
@@ -49,8 +48,8 @@ fn nested_text_size_overrides_outer() {
 
 #[test]
 fn body_text_without_size_emits_no_w_sz() {
-    // Текст без явного размера не должен обрастать инлайновым <w:sz> —
-    // кегль тела задаёт стиль Normal.
+    // Text without an explicit size must not get inline <w:sz>;
+    // body font size comes from the Normal style.
     let docx = compile_src("Обычный абзац без выделений.");
     let xml = read_document_xml(&docx);
     assert!(

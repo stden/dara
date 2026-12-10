@@ -1,25 +1,24 @@
-//! `typ2docx compile` — Typst-проект → .docx.
+//! `typ2docx compile` — compile a Typst project to `.docx`.
 //!
-//! Этот модуль отвечает только за CLI-обвязку: валидирует пути и вызывает
-//! библиотечную функцию [`typ2docx::compile`].
+//! Thin CLI adapter: validates paths and delegates to [`typ2docx::compile`].
 
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use log::{info, warn};
 
-/// Параметры подкоманды `compile`.
+/// Options for the `compile` subcommand.
 #[derive(Debug, Clone)]
 pub struct CompileOpts {
-    /// Корневой каталог проекта Typst.
+    /// Root directory of the Typst project.
     pub project_path: PathBuf,
-    /// Явный путь к выходному `.docx` (иначе — `<project>/document.docx`).
+    /// Explicit path to output `.docx` (defaults to `<project>/document.docx`).
     pub output: Option<PathBuf>,
-    /// Имя корневого `.typ` внутри проекта.
+    /// Root `.typ` filename inside the project.
     pub entry: String,
-    /// Готовый `.docx`, который нужно вернуть без перепаковки.
+    /// Pre-built `.docx` returned verbatim without repacking.
     pub reference_docx: Option<PathBuf>,
-    /// Какой бэкенд использовать для эмиссии .docx.
+    /// Backend engine used to emit `.docx`.
     pub engine: typ2docx::DocxEngine,
 }
 

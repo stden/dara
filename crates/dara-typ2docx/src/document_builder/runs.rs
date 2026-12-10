@@ -1,62 +1,16 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// document_builder/runs.rs — эмиссия runs и закладок, а также «технический
-// подвал» XML-эскейпинга и санитизации bookmark-имён.
+// document_builder/runs.rs — inline run emission, bookmarks, XML escaping, and hashing.
 //
-// Что лежит здесь
-// --------------
-//   * `write_runs`         — диспетчер по `Run` (текст/код/перенос/inline-math/
-//                            гиперссылка/Ref/Cite/CiteGroup);
-//   * `write_heading_runs` — те же runs, но с принудительным bold-усилением
-//                            (заголовки полужирные по 5-07);
-//   * `write_text_run`     — единственный путь к `<w:r>` с rPr; собирает
-//                            bold/italic/underline/size/hyperlink-style;
-//   * `write_code_run`     — моноширинный Consolas, 10 pt; разбивает текст
-//                            на `<w:br/>` для многострочных листингов;
-//   * `write_bibitem`      — отдельный сборщик для `Block::BibItem` с
-//                            «висячим» отступом 1,0 см и нумерацией «N. »;
-//   * `write_bookmark_*`   — парная запись `<w:bookmarkStart/End>` для @ref;
-//   * `word_bookmark_base` — санитизация Typst-метки до валидного имени
-//                            закладки Word (см. ниже);
-//   * `fnv1a64`            — некриптостойкий 64-бит хеш для дедупликации
-//                            inline-картинок без пути;
-//   * `escape_xml_*`       — XML-эскейпинг.
+// Contains:
+//   * `write_runs` / `write_heading_runs` — run dispatch (bolded inside headings)
+//   * `write_text_run` / `write_code_run` — styled text runs & monospace Consolas listings
+//   * `write_bibitem` — hanging-indent bibliography entries with `src_{N}` bookmarks
+//   * `word_bookmark_base` — ASCII/transliterated <=40-char Word bookmark normalization
+//   * `fnv1a64` — non-cryptographic 64-bit hash for inline image deduplication
+//   * `escape_xml_text` / `escape_xml_attr` — minimal XML text/attribute escaping
 //
-// Архитектурные решения
-// --------------------
-// 1. **Все три модели цитирования (Ref / Cite / CiteGroup) — гиперссылки на
-//    bookmark внутри документа.** Word поддерживает два способа: REF-поле
-//    (`<w:fldChar>` + `<w:instrText> REF bm</w:instrText>`) и
-//    `<w:hyperlink w:anchor="bm">`. REF-поле требует пересчёта при F9 и
-//    в LibreOffice ведёт себя нестабильно; гиперссылка работает в обоих и
-//    нативно навигируется по Ctrl+Click. Минус — текст ссылки фиксируется
-//    на момент сборки .docx, а не пересчитывается при изменении нумерации
-//    в Word; это приемлемо, потому что весь рендер у нас детерминированный
-//    через `numbering::assign_numbers`.
-// 2. **Имена закладок для источников фиксированные — `src_{N}`.** Это даёт
-//    стабильные якоря, не зависящие от ключа источника (`@gost`,
-//    `@морозов_2023`), которые в Typst могут содержать любой Unicode и
-//    были бы непригодны для Word. Связка ключ → номер живёт в
-//    `Builder::cite_index`, заполняется проходом нумерации.
-// 3. **`word_bookmark_base` транслитерирует кириллицу.** Word требует:
-//    имя закладки ≤ 40 символов, начинается с буквы или `_`, далее —
-//    буквы/цифры/`_`. Кириллица технически разрешена в современных
-//    версиях, но многие интеграции (валидаторы, инструменты сравнения,
-//    LibreOffice) считают её небезопасной. Транслит — однопроходный, в
-//    том же файле, без зависимости от внешних крейтов (`deunicode` тянет
-//    мегабайт таблиц).
-// 4. **FNV-1a, а не SHA-256 / Blake3.** Дедупликация картинок — локальный
-//    HashMap в одном процессе сборки; коллизия означает, что в .docx
-//    попадёт одно изображение вместо двух, что заметно глазами
-//    в .NET-линтере и Behave-сценариях. Криптостойкость не нужна,
-//    а лишняя зависимость в `Cargo.toml` — нужна ещё меньше.
-// 5. **Гиперссылки в bibitem стилизуются через `rStyle w:val="Hyperlink"`
-//    в rPr, а не через жёстко прописанный синий цвет.** Стиль `Hyperlink`
-//    определён в `word/styles.xml` (см. `package.rs`); это позволяет
-//    Word менять оформление гиперссылок по теме документа.
-// 6. **`escape_xml_text` не экранирует кавычки.** Это сделано в отдельной
-//    `escape_xml_attr` (text-узел `<w:t>foo</w:t>` не требует экранирования
-//    `"`, а атрибут `name="..."` — требует). Разделение исключает
-//    over-escaping и облегчает чтение диффа docx-strict-eq.
+// Cross-references (`Ref`, `Cite`, `CiteGroup`) emit internal `<w:hyperlink w:anchor>`
+// links pointing to deterministic `src_{N}` or transliterated bookmarks.
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn write_bibitem(s: &mut String, entry: &crate::ir::BibEntry, b: &mut Builder) {
@@ -151,8 +105,7 @@ fn write_runs(s: &mut String, runs: &[Run], b: &mut Builder) {
                 }
             }
             Run::CiteGroup { keys } => {
-                // [N1, N2, N3] — общие квадратные скобки, каждое число —
-                // самостоятельная гиперссылка на свой bibitem.
+                // Emit `[N1, N2, N3]` inside shared brackets with a separate hyperlink per index.
                 write_text_run(s, "[", TextStyle::Normal, None, false);
                 for (idx, key) in keys.iter().enumerate() {
                     if idx > 0 {
@@ -177,12 +130,9 @@ fn write_runs(s: &mut String, runs: &[Run], b: &mut Builder) {
     }
 }
 
-/// Эмиссия тела гиперссылки. Прежняя ветка `write_runs` обрабатывала только
-/// `Text`/`LineBreak` и роняла `Code`/`InlineMath`/`Ref`/`Cite`/`CiteGroup`,
-/// оставляя пустой `<w:hyperlink></w:hyperlink>` (видимый текст ссылки терялся
-/// целиком). Здесь обрабатываются все варианты. Вложенный `<w:hyperlink>`
-/// недопустим в OOXML, поэтому для `Ref`/`Cite`/`CiteGroup` выводится только их
-/// видимый текст со стилем гиперссылки — без второго w:hyperlink.
+/// Emit the inner runs of a hyperlink. Nested `<w:hyperlink>` tags are forbidden in
+/// OOXML, so inner `Ref`/`Cite`/`CiteGroup` runs render visible hyperlink-styled text
+/// without a nested `<w:hyperlink>` wrapper.
 fn write_hyperlink_body(s: &mut String, body: &[Run], b: &Builder) {
     for run in body {
         match run {
@@ -308,9 +258,8 @@ fn write_text_run(
         if italic {
             s.push_str("<w:i/><w:iCs/>");
         }
-        // Явный кегль (#text(size:)) в половинках пункта — <w:sz>/<w:szCs>.
-        // Порядок детей <w:rPr> фиксирован схемой OOXML (EG_RPrBase):
-        // sz/szCs идут ПЕРЕД u, иначе валидатор даёт Sch_UnexpectedElement.
+        // Explicit font size (`#text(size: ...)`) in half-points: `EG_RPrBase` requires
+        // `sz`/`szCs` BEFORE `u` to satisfy OOXML schema validation.
         if let Some(half_points) = size {
             let _ = write!(s, "<w:sz w:val=\"{half_points}\"/><w:szCs w:val=\"{half_points}\"/>");
         }
@@ -327,9 +276,7 @@ fn write_text_run(
     s.push_str("</w:r>");
 }
 
-/// FNV-1a 64-bit. Используется для дедупликации inline-картинок без пути.
-/// Не криптостойкий, но коллизия требует подбора — для локального ключа в
-/// HashMap этого достаточно, и не тянет лишних зависимостей в `Cargo.toml`.
+/// 64-bit FNV-1a hash used to deduplicate inline images without a filesystem path.
 fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for &b in bytes {
@@ -430,4 +377,4 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
-// ─── Динамические части пакета ────────────────────────────────────────────
+// ─── Dynamic package parts ───────────────────────────────────────────────

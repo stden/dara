@@ -12,9 +12,8 @@ fn write_block(s: &mut String, block: &Block, b: &mut Builder) {
             label,
             number,
         } => {
-            // Номер берём из IR — туда его положил `numbering::assign_numbers`
-            // даже для формул без `label`, чтобы block-уравнения всегда
-            // получали парный «(N.M)» справа.
+            // Use the IR number assigned by `numbering::assign_numbers` so even
+            // unlabeled display equations receive paired right-hand `(N.M)` numbering.
             write_equation(s, math, label.as_deref(), number.clone(), b);
         }
         Block::List { kind, items } => write_list_at(s, *kind, items, 0, b),
@@ -27,9 +26,8 @@ fn write_block(s: &mut String, block: &Block, b: &mut Builder) {
             label,
             number,
         } => {
-            // Номер таблицы заполнен `numbering::assign_numbers`; пустая
-            // строка означает «без номера» — to_docx_xml пропускает подпись
-            // «Окончание табл.» при number.is_empty() (guard в tables/model.rs).
+            // Table number comes from `numbering::assign_numbers`; empty string suppresses
+            // "continued/end of table" labels in `to_docx_xml` (guarded in `tables/model.rs`).
             let number_str = number.clone().unwrap_or_default();
             let table = build_table_model(*header, *borders, columns, rows, &number_str);
             let needs_landscape = table.needs_landscape();
@@ -97,9 +95,8 @@ fn write_block(s: &mut String, block: &Block, b: &mut Builder) {
     }
 }
 
-/// Вставляет нативную шейп-группу блок-схемы в текущий поток.
-/// Каждый узел и каждая стрелка получают отдельный `wp:docPr`-id из общего
-/// счётчика drawing-id'ов, чтобы не сталкиваться с картинками figure-ов.
+/// Emit a native DrawingML flowchart shape group using unique `wp:docPr` IDs
+/// allocated from the shared `drawing_id` counter.
 fn write_flowchart(s: &mut String, spec: &crate::ir::FlowchartSpec, b: &mut Builder) {
     let seed = b.next_drawing();
     let (xml, used) = crate::flowchart::emit_flowchart_paragraph(spec, seed.0.get());
@@ -114,8 +111,7 @@ fn write_horizontal_rule(s: &mut String, b: &Builder) {
     let first_line = if b.on_title_page { "0" } else { "709" };
     let _ = write!(
         s,
-        // Порядок детей <w:pPr> фиксирован схемой OOXML (CT_PPr): pBdr идёт
-        // ПЕРЕД spacing/ind, иначе валидатор даёт Sch_UnexpectedElement.
+        // OOXML schema (CT_PPr) requires `pBdr` before `spacing` and `ind`.
         "<w:p><w:pPr><w:pStyle w:val=\"Normal\"/>\
          <w:pBdr><w:bottom w:val=\"single\" w:sz=\"12\" w:space=\"1\" w:color=\"auto\"/></w:pBdr>\
          <w:spacing w:before=\"0\" w:after=\"0\" w:line=\"{line}\" w:lineRule=\"auto\"/>\

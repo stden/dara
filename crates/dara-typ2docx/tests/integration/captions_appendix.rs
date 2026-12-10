@@ -1,4 +1,4 @@
-// ── Подпись таблицы — над таблицей ────────────────────────────────
+// ── Table caption appears above the table ────────────────────────────────
 
 #[test]
 fn table_caption_is_above_table() {
@@ -43,7 +43,7 @@ fn figure_and_table_caption_prefixes_are_not_bold() {
     );
 }
 
-// ── @ref к таблице не дублирует supplement ──────────────────────────────
+// ── @ref to a table does not duplicate the supplement ────────────────────
 
 #[test]
 fn table_reference_uses_number_only() {
@@ -58,7 +58,7 @@ fn table_reference_uses_number_only() {
     assert!(xml.contains(">1.1<"), "ожидали номер таблицы 1.1: {xml}");
 }
 
-// ── Приложения получают буквенные номера ────────────────────────────────
+// ── Appendices receive letter prefixes ───────────────────────────────────
 
 #[test]
 fn appendix_tables_use_letter_prefix() {
@@ -72,7 +72,7 @@ fn appendix_tables_use_letter_prefix() {
     );
 }
 
-// ── Расшифровка формулы не склеивается в один абзац ─────────────────────
+// ── Formula legend does not merge into one paragraph ─────────────────────
 
 #[test]
 fn where_explanation_splits_on_linebreaks() {

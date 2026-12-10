@@ -28,8 +28,8 @@ fn sanitize_bibitem_body_removes_typst_line_comments() {
 
 #[test]
 fn sanitize_bibitem_body_keeps_escaped_underscore_in_url() {
-    // `\_` — экранированное подчёркивание Typst: должно стать литералом `_`,
-    // а не сниматься как разметка курсива (URL services_news, не servicesnews).
+    // `\_` is an escaped Typst underscore: must remain a literal `_` rather than being
+    // stripped as italic markup (keeping `services_news`, not `servicesnews`).
     let body = "Режим доступа: https://example.com/docs/services\\_news/2015/0302.";
 
     assert_eq!(
