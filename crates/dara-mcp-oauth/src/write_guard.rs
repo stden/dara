@@ -1,6 +1,11 @@
 //! Confirmation and sliding-window rate-limit guard for mutating MCP tools.
 
-use std::{collections::VecDeque, collections::HashMap, sync::Mutex, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use std::{
+    collections::HashMap,
+    collections::VecDeque,
+    sync::Mutex,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 use thiserror::Error;
 

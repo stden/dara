@@ -78,11 +78,7 @@ fn mcp_json_response(
     resp
 }
 
-async fn handle_mcp(
-    State(server): State<Arc<McpServer>>,
-    parts: Parts,
-    body: Bytes,
-) -> Response {
+async fn handle_mcp(State(server): State<Arc<McpServer>>, parts: Parts, body: Bytes) -> Response {
     let incoming_session = header_str(&parts.headers, &HEADER_SESSION_ID).map(ToOwned::to_owned);
     let header_protocol =
         McpProtocolVersion::negotiate(header_str(&parts.headers, &HEADER_PROTOCOL_VERSION));

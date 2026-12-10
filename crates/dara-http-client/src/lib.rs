@@ -185,8 +185,8 @@ impl HttpClientConfig {
     pub fn with_default_header(mut self, name: &str, value: &str) -> Result<Self, HttpClientError> {
         let hdr_name = HeaderName::from_bytes(name.as_bytes())
             .map_err(|e| HttpClientError::InvalidHeader(e.to_string()))?;
-        let hdr_val =
-            HeaderValue::from_str(value).map_err(|e| HttpClientError::InvalidHeader(e.to_string()))?;
+        let hdr_val = HeaderValue::from_str(value)
+            .map_err(|e| HttpClientError::InvalidHeader(e.to_string()))?;
         self.default_headers.insert(hdr_name, hdr_val);
         Ok(self)
     }
@@ -211,6 +211,13 @@ pub async fn send_with_retry<F>(
 where
     F: Fn() -> reqwest::RequestBuilder,
 {
+    send_with_retry_dyn(policy, &make_request).await
+}
+
+async fn send_with_retry_dyn(
+    policy: &RetryPolicy,
+    make_request: &dyn Fn() -> reqwest::RequestBuilder,
+) -> Result<reqwest::Response, HttpClientError> {
     let mut attempt = 0u32;
     loop {
         let resp = make_request().send().await?;

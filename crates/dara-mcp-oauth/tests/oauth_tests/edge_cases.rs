@@ -1511,7 +1511,10 @@ async fn require_mcp_auth_allows_options_and_keyed_write_guard_isolates_quotas()
     .with_external_consent_auth();
     let state = Arc::new(McpOAuthState::try_new(cfg, Arc::new(InMemoryOAuthStore::new())).unwrap());
     let app = Router::new()
-        .route("/mcp", axum::routing::any(|| async { StatusCode::NO_CONTENT }))
+        .route(
+            "/mcp",
+            axum::routing::any(|| async { StatusCode::NO_CONTENT }),
+        )
         .layer(axum::middleware::from_fn_with_state(
             state,
             require_mcp_auth,
@@ -1561,6 +1564,8 @@ async fn require_mcp_auth_allows_options_and_keyed_write_guard_isolates_quotas()
 
     // After window elapses, expired idle buckets are evicted so carol succeeds
     let expired = now + std::time::Duration::from_secs(61);
-    assert!(guard.check_and_record("carol", "op1", true, expired).is_ok());
+    assert!(guard
+        .check_and_record("carol", "op1", true, expired)
+        .is_ok());
     assert_eq!(guard.tracked_keys(), 1);
 }
