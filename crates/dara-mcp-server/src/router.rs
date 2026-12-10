@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::{
     body::Bytes,
     extract::State,
-    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
+    http::{header, request::Parts, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::any,
     Json, Router,
@@ -80,22 +80,22 @@ fn mcp_json_response(
 
 async fn handle_mcp(
     State(server): State<Arc<McpServer>>,
-    method: Method,
-    headers: HeaderMap,
+    parts: Parts,
     body: Bytes,
 ) -> Response {
-    let incoming_session = header_str(&headers, &HEADER_SESSION_ID).map(ToOwned::to_owned);
+    let incoming_session = header_str(&parts.headers, &HEADER_SESSION_ID).map(ToOwned::to_owned);
     let header_protocol =
-        McpProtocolVersion::negotiate(header_str(&headers, &HEADER_PROTOCOL_VERSION));
+        McpProtocolVersion::negotiate(header_str(&parts.headers, &HEADER_PROTOCOL_VERSION));
 
-    if method == Method::OPTIONS || method == Method::DELETE {
+    if parts.method == Method::OPTIONS || parts.method == Method::DELETE {
         let mut resp = StatusCode::NO_CONTENT.into_response();
         apply_mcp_headers(&mut resp, header_protocol, incoming_session.as_deref());
         return resp;
     }
 
-    if method == Method::GET {
-        let wants_sse = headers
+    if parts.method == Method::GET {
+        let wants_sse = parts
+            .headers
             .get(header::ACCEPT)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|accept| accept.contains("text/event-stream"));
@@ -116,7 +116,7 @@ async fn handle_mcp(
         );
     }
 
-    if method != Method::POST {
+    if parts.method != Method::POST {
         let mut resp = StatusCode::METHOD_NOT_ALLOWED.into_response();
         resp.headers_mut().insert(
             header::ALLOW,
@@ -126,7 +126,8 @@ async fn handle_mcp(
         return resp;
     }
 
-    let ctx = McpRequestContext::new(headers, incoming_session, header_protocol);
+    let ctx = McpRequestContext::new(parts.headers, incoming_session, header_protocol)
+        .with_extensions(parts.extensions);
     tracing::debug!(method = "POST", protocol = %ctx.protocol_version, "dispatching MCP request");
     match server.dispatch_rpc(&ctx, &body).await {
         DispatchOutcome::Accepted {
@@ -168,6 +169,47 @@ async fn handle_discovery(State(server): State<Arc<McpServer>>) -> Response {
     )
 }
 
+fn normalize_mcp_path(mcp_path: &str) -> &str {
+    let trimmed = mcp_path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/mcp"
+    } else {
+        trimmed
+    }
+}
+
+/// Build an Axum [`Router`] mounting only the RPC endpoint `/mcp` (ideal for applying auth middleware).
+pub fn mcp_rpc_router(server: Arc<McpServer>) -> Router {
+    mcp_rpc_router_at(server, "/mcp")
+}
+
+/// Build an Axum [`Router`] mounting only the Streamable HTTP RPC endpoint at `mcp_path`.
+pub fn mcp_rpc_router_at(server: Arc<McpServer>, mcp_path: &str) -> Router {
+    let endpoint = normalize_mcp_path(mcp_path);
+    Router::new()
+        .route(endpoint, any(handle_mcp))
+        .with_state(server)
+}
+
+/// Build an Axum [`Router`] mounting public metadata endpoints (`/mcp/status` and `/.well-known/mcp.json`).
+pub fn mcp_public_router(server: Arc<McpServer>) -> Router {
+    mcp_public_router_at(server, "/mcp")
+}
+
+/// Build an Axum [`Router`] mounting `{mcp_path}/status` and `/.well-known/mcp.json`.
+pub fn mcp_public_router_at(server: Arc<McpServer>, mcp_path: &str) -> Router {
+    let endpoint = normalize_mcp_path(mcp_path);
+    let status_path = format!("{endpoint}/status");
+
+    Router::new()
+        .route(&status_path, axum::routing::get(handle_status))
+        .route(
+            "/.well-known/mcp.json",
+            axum::routing::get(handle_discovery),
+        )
+        .with_state(server)
+}
+
 /// Build an Axum [`Router`] mounting `/mcp`, `/mcp/status`, and `/.well-known/mcp.json`.
 pub fn mcp_router(server: Arc<McpServer>) -> Router {
     mcp_router_at(server, "/mcp")
@@ -176,16 +218,5 @@ pub fn mcp_router(server: Arc<McpServer>) -> Router {
 /// Build an Axum [`Router`] mounting the Streamable HTTP endpoint at `mcp_path`,
 /// `{mcp_path}/status`, and `/.well-known/mcp.json`.
 pub fn mcp_router_at(server: Arc<McpServer>, mcp_path: &str) -> Router {
-    let trimmed = mcp_path.trim_end_matches('/');
-    let endpoint = if trimmed.is_empty() { "/mcp" } else { trimmed };
-    let status_path = format!("{endpoint}/status");
-
-    Router::new()
-        .route(endpoint, any(handle_mcp))
-        .route(&status_path, axum::routing::get(handle_status))
-        .route(
-            "/.well-known/mcp.json",
-            axum::routing::get(handle_discovery),
-        )
-        .with_state(server)
+    mcp_rpc_router_at(server.clone(), mcp_path).merge(mcp_public_router_at(server, mcp_path))
 }

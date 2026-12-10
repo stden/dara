@@ -29,4 +29,4 @@ pub use store::{
     AuthCodeRecord, ClientRecord, ConsentSession, InMemoryOAuthStore, OAuthStore, OAuthStoreError,
     RefreshOutcome, RefreshRotationRequest, StoreFuture, TokenRecord,
 };
-pub use write_guard::{WriteGuard, WriteGuardConfig, WriteGuardError};
+pub use write_guard::{KeyedWriteGuard, WriteGuard, WriteGuardConfig, WriteGuardError};

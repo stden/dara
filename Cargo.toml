@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/dara-config",
+    "crates/dara-http-client",
     "crates/dara-service",
     "crates/dara-mcp-oauth",
     "crates/dara-mcp-server",
@@ -29,7 +30,7 @@ axum = { version = "0.8", features = ["form", "json", "macros", "query"] }
 base64 = "0.22"
 bytes = "1"
 criterion = "0.5"
-cucumber = "0.21"
+cucumber = "0.23"
 dotenvy = "0.15"
 getrandom = "0.2"
 hex = "0.4"

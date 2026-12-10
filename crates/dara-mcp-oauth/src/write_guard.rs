@@ -1,9 +1,6 @@
 //! Confirmation and sliding-window rate-limit guard for mutating MCP tools.
 
-use std::{
-    collections::VecDeque,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
-};
+use std::{collections::VecDeque, collections::HashMap, sync::Mutex, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 use thiserror::Error;
 
@@ -135,5 +132,81 @@ impl WriteGuard {
         let candidate = self.last_operation_id.saturating_add(1);
         self.last_operation_id = now_ms.max(candidate);
         self.last_operation_id
+    }
+}
+
+const DEFAULT_MAX_TRACKED_SUBJECTS: usize = 4096;
+
+/// Multi-tenant bounded [`WriteGuard`] isolating write quotas by subject or grant identifier.
+#[derive(Debug)]
+pub struct KeyedWriteGuard {
+    config: WriteGuardConfig,
+    max_tracked_keys: usize,
+    buckets: Mutex<HashMap<String, WriteGuard>>,
+}
+
+impl Default for KeyedWriteGuard {
+    fn default() -> Self {
+        Self::new(WriteGuardConfig::default())
+    }
+}
+
+impl KeyedWriteGuard {
+    /// Create a [`KeyedWriteGuard`] enforcing `config` independently per caller key.
+    #[must_use]
+    pub fn new(config: WriteGuardConfig) -> Self {
+        Self {
+            config,
+            max_tracked_keys: DEFAULT_MAX_TRACKED_SUBJECTS,
+            buckets: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Cap distinct caller keys kept in memory (clamped to at least `1`; fail-closed when full).
+    #[must_use]
+    pub fn with_max_tracked_keys(mut self, max_keys: usize) -> Self {
+        self.max_tracked_keys = max_keys.max(1);
+        self
+    }
+
+    /// Number of caller buckets currently held in memory.
+    #[must_use]
+    pub fn tracked_keys(&self) -> usize {
+        self.buckets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+
+    /// Validate confirmation, payload bounds, and per-key sliding-window quota at `now`.
+    pub fn check_and_record(
+        &self,
+        key: &str,
+        payload: &str,
+        confirmed: bool,
+        now: Instant,
+    ) -> Result<u64, WriteGuardError> {
+        let mut map = self
+            .buckets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !map.contains_key(key) && map.len() >= self.max_tracked_keys {
+            let window = self.config.window;
+            map.retain(|_, guard| {
+                guard
+                    .timestamps
+                    .back()
+                    .is_some_and(|&ts| now.saturating_duration_since(ts) < window)
+            });
+            if map.len() >= self.max_tracked_keys {
+                return Err(WriteGuardError::RateLimited {
+                    max_operations: self.config.max_operations,
+                    window_secs: self.config.window.as_secs(),
+                });
+            }
+        }
+        map.entry(key.to_string())
+            .or_insert_with(|| WriteGuard::new(self.config))
+            .check_and_record(payload, confirmed, now)
     }
 }

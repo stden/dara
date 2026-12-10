@@ -4,14 +4,15 @@ use std::sync::Arc;
 
 use axum::{
     body::Body,
-    http::{header, Method, Request, StatusCode},
+    http::{header, Extensions, Method, Request, StatusCode},
+    middleware,
 };
 use dara_mcp_server::{
-    mcp_router, mcp_router_at, BoxFuture, ContentBlock, DispatchOutcome, JsonRpcErrorCode,
-    McpPrompt, McpProtocolVersion, McpRequestContext, McpResource, McpServer, McpServerError,
-    McpServerInfo, McpTool, PromptArgument, PromptDefinition, PromptMessage, PromptName,
-    PromptResponse, PromptRole, ResourceContent, ResourceDefinition, ResourceUri, ToolAnnotations,
-    ToolDefinition, ToolName, ToolResult,
+    mcp_public_router, mcp_router, mcp_router_at, mcp_rpc_router, BoxFuture, ContentBlock,
+    DispatchOutcome, JsonRpcErrorCode, McpPrompt, McpProtocolVersion, McpRequestContext,
+    McpResource, McpServer, McpServerError, McpServerInfo, McpTool, PromptArgument,
+    PromptDefinition, PromptMessage, PromptName, PromptResponse, PromptRole, ResourceContent,
+    ResourceDefinition, ResourceUri, ToolAnnotations, ToolDefinition, ToolName, ToolResult,
 };
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -678,6 +679,10 @@ async fn streamable_http_mcp_lifecycle_batch_resources_prompts_and_errors() {
         .discovery_document()
         .get("endpoint")
         .is_none());
+    assert_eq!(
+        minimal_server.discovery_document()["mcpVersion"],
+        "2025-06-18"
+    );
     let _root_fallback = mcp_router_at(minimal_server.clone(), "/");
 
     let custom_app = mcp_router_at(minimal_server, "/api/mcp/");
@@ -691,4 +696,132 @@ async fn streamable_http_mcp_lifecycle_batch_resources_prompts_and_errors() {
         .await
         .unwrap();
     assert_eq!(custom_status.status(), StatusCode::OK);
+
+    // 9. Request extensions propagation, ToolPolicyFn enforcement, and split public/rpc routers
+    #[derive(Clone)]
+    struct CallerSubject(&'static str);
+
+    struct EchoSubjectTool {
+        def: ToolDefinition,
+    }
+    impl McpTool for EchoSubjectTool {
+        fn definition(&self) -> &ToolDefinition {
+            &self.def
+        }
+        fn call<'a>(
+            &'a self,
+            ctx: &'a McpRequestContext,
+            _arguments: Value,
+        ) -> BoxFuture<'a, Result<ToolResult, McpServerError>> {
+            Box::pin(async move {
+                let subj = ctx
+                    .extension::<CallerSubject>()
+                    .map_or("anonymous", |s| s.0);
+                Ok(ToolResult::json(json!({ "subject": subj })))
+            })
+        }
+    }
+
+    let policy_server = Arc::new(
+        McpServer::builder(
+            McpServerInfo::try_new("policy-mcp", "Policy MCP", "0.1.0")
+                .unwrap()
+                .with_public_endpoint("https://api.example.test/mcp"),
+        )
+        .tool(Arc::new(EchoSubjectTool {
+            def: ToolDefinition {
+                name: ToolName::try_new("write_item").unwrap(),
+                title: None,
+                description: "Write item".to_string(),
+                input_schema: json!({ "type": "object" }),
+                output_schema: None,
+                annotations: Some(ToolAnnotations::mutating()),
+            },
+        }))
+        .with_tool_policy(|ctx, def| {
+            let needs_auth = def.annotations.is_some_and(|a| !a.read_only_hint);
+            if needs_auth && ctx.extension::<CallerSubject>().is_none() {
+                return Err("CallerSubject extension missing".to_string());
+            }
+            Ok(())
+        })
+        .build()
+        .unwrap(),
+    );
+
+    assert!(ctx.extension::<CallerSubject>().is_none());
+    let mut exts = Extensions::new();
+    exts.insert(CallerSubject("alice"));
+    let ctx_ext = ctx.with_extensions(exts);
+    assert_eq!(
+        ctx_ext.extension::<CallerSubject>().map(|s| s.0),
+        Some("alice")
+    );
+
+    let split_public = mcp_public_router(policy_server.clone());
+    let public_res = split_public
+        .oneshot(
+            Request::builder()
+                .uri("/.well-known/mcp.json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(public_res.status(), StatusCode::OK);
+    let public_doc = read_json(public_res).await;
+    assert_eq!(public_doc["mcpVersion"], "2025-06-18");
+    assert_eq!(public_doc["endpoint"], "https://api.example.test/mcp");
+
+    let denied_rpc = mcp_rpc_router(policy_server.clone())
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": { "name": "write_item", "arguments": {} }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let denied_body = read_json(denied_rpc).await;
+    assert_eq!(denied_body["result"]["isError"], true);
+
+    let allowed_rpc = mcp_rpc_router(policy_server)
+        .layer(middleware::from_fn(
+            |mut req: axum::extract::Request, next: middleware::Next| async move {
+                req.extensions_mut().insert(CallerSubject("bob"));
+                next.run(req).await
+            },
+        ))
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": { "name": "write_item", "arguments": {} }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let allowed_body = read_json(allowed_rpc).await;
+    assert_eq!(allowed_body["result"]["isError"], false);
+    assert!(allowed_body["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("bob"));
 }

@@ -12,10 +12,11 @@ use axum::{
 };
 use dara_mcp_oauth::{
     compute_s256_challenge, escape_html, is_valid_redirect_uri, mcp_popup_headers, oauth_router,
-    verify_pkce_s256, AuthCodeRecord, ClientId, ClientRecord, ConsentAuth, ConsentDecision,
-    ConsentSession, GrantId, GrantType, InMemoryOAuthStore, McpOAuthConfig, McpOAuthState,
-    McpPrincipal, OAuthConfigError, OAuthErrorCode, OAuthStore, OAuthStoreError, RefreshOutcome,
-    Scope, SecretPassphrase, StoreFuture, TokenHash, TokenRecord, WriteGuard,
+    require_mcp_auth, verify_pkce_s256, AuthCodeRecord, ClientId, ClientRecord, ConsentAuth,
+    ConsentDecision, ConsentSession, GrantId, GrantType, InMemoryOAuthStore, KeyedWriteGuard,
+    McpOAuthConfig, McpOAuthState, McpPrincipal, OAuthConfigError, OAuthErrorCode, OAuthStore,
+    OAuthStoreError, RefreshOutcome, Scope, SecretPassphrase, StoreFuture, TokenHash, TokenRecord,
+    WriteGuard, WriteGuardConfig, WriteGuardError,
 };
 use http_body_util::BodyExt;
 use serde_json::json;
@@ -1496,4 +1497,70 @@ async fn pkce_verifier_accepts_dash_underscore_and_principal_rejects_non_utf8_au
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn require_mcp_auth_allows_options_and_keyed_write_guard_isolates_quotas() {
+    let cfg = McpOAuthConfig::try_new(
+        "https://auth.example.test",
+        "https://auth.example.test/mcp",
+        "Acme MCP",
+        vec![Scope::try_new("mcp:read").unwrap()],
+    )
+    .unwrap()
+    .with_external_consent_auth();
+    let state = Arc::new(McpOAuthState::try_new(cfg, Arc::new(InMemoryOAuthStore::new())).unwrap());
+    let app = Router::new()
+        .route("/mcp", axum::routing::any(|| async { StatusCode::NO_CONTENT }))
+        .layer(axum::middleware::from_fn_with_state(
+            state,
+            require_mcp_auth,
+        ));
+    let opt_res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::OPTIONS)
+                .uri("/mcp")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(opt_res.status(), StatusCode::NO_CONTENT);
+
+    let default_guard = KeyedWriteGuard::default();
+    let now = std::time::Instant::now();
+    assert!(default_guard
+        .check_and_record("default-user", "ok", true, now)
+        .is_ok());
+
+    let guard = KeyedWriteGuard::new(WriteGuardConfig {
+        max_operations: 1,
+        window: std::time::Duration::from_secs(60),
+        max_chars: 64,
+    })
+    .with_max_tracked_keys(2);
+
+    assert!(guard.check_and_record("alice", "op1", true, now).is_ok());
+    assert_eq!(
+        guard.check_and_record("alice", "op2", true, now),
+        Err(WriteGuardError::RateLimited {
+            max_operations: 1,
+            window_secs: 60,
+        })
+    );
+    // Independent quota for bob
+    assert!(guard.check_and_record("bob", "op1", true, now).is_ok());
+    assert_eq!(guard.tracked_keys(), 2);
+
+    // At capacity with active keys -> fail closed for carol
+    assert!(matches!(
+        guard.check_and_record("carol", "op1", true, now),
+        Err(WriteGuardError::RateLimited { .. })
+    ));
+
+    // After window elapses, expired idle buckets are evicted so carol succeeds
+    let expired = now + std::time::Duration::from_secs(61);
+    assert!(guard.check_and_record("carol", "op1", true, expired).is_ok());
+    assert_eq!(guard.tracked_keys(), 1);
 }

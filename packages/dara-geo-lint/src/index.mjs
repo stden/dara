@@ -271,79 +271,206 @@ export function validateWellKnownMcp(rawJson) {
   return errors;
 }
 
-function lineNumberAt(source, index) {
-  let line = 1;
-  for (let i = 0; i < index && i < source.length; i += 1) {
-    if (source.charCodeAt(i) === 10) line += 1;
+function countNewlines(text) {
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      count += 1;
+    }
   }
-  return line;
+  return count;
 }
 
-function parseAttributes(rawAttrs) {
+function isAsciiWhitespace(ch) {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+}
+
+function isAsciiAlpha(ch) {
+  const code = ch.charCodeAt(0);
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isTagNameChar(ch) {
+  const code = ch.charCodeAt(0);
+  return isAsciiAlpha(ch) || (code >= 48 && code <= 57) || ch === ':' || ch === '-';
+}
+
+function isAttrNameChar(ch) {
+  return isTagNameChar(ch) || ch === '_' || ch === '.';
+}
+
+function readTagAttributes(source, startPos) {
   const attrs = [];
-  const attrRe = /([A-Za-z_:][A-Za-z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
-  for (const match of rawAttrs.matchAll(attrRe)) {
-    const name = match[1].toLowerCase();
-    const value = match[2] ?? match[3] ?? match[4] ?? '';
+  let pos = startPos;
+  let selfClosing = false;
+
+  while (pos < source.length) {
+    while (pos < source.length && isAsciiWhitespace(source[pos])) {
+      pos += 1;
+    }
+    if (pos >= source.length) {
+      break;
+    }
+    if (source[pos] === '>') {
+      pos += 1;
+      break;
+    }
+    if (source[pos] === '/' && source[pos + 1] === '>') {
+      selfClosing = true;
+      pos += 2;
+      break;
+    }
+    if (!isAttrNameChar(source[pos])) {
+      pos += 1;
+      continue;
+    }
+
+    const nameStart = pos;
+    while (pos < source.length && isAttrNameChar(source[pos])) {
+      pos += 1;
+    }
+    const name = source.slice(nameStart, pos).toLowerCase();
+
+    while (pos < source.length && isAsciiWhitespace(source[pos])) {
+      pos += 1;
+    }
+
+    let value = '';
+    if (source[pos] === '=') {
+      pos += 1;
+      while (pos < source.length && isAsciiWhitespace(source[pos])) {
+        pos += 1;
+      }
+      const quote = source[pos];
+      if (quote === '"' || quote === "'") {
+        pos += 1;
+        const valStart = pos;
+        while (pos < source.length && source[pos] !== quote) {
+          pos += 1;
+        }
+        value = source.slice(valStart, pos);
+        if (pos < source.length) {
+          pos += 1;
+        }
+      } else {
+        const valStart = pos;
+        while (pos < source.length && !isAsciiWhitespace(source[pos]) && source[pos] !== '>') {
+          pos += 1;
+        }
+        value = source.slice(valStart, pos);
+      }
+    }
     attrs.push({ name, value });
   }
-  return attrs;
+
+  return { attrs, nextPos: pos, selfClosing };
+}
+
+function tokenizeHtmlOpeningTags(source) {
+  const tags = [];
+  let pos = 0;
+  let line = 1;
+
+  while (pos < source.length) {
+    const lt = source.indexOf('<', pos);
+    if (lt === -1) {
+      break;
+    }
+    line += countNewlines(source.slice(pos, lt));
+    pos = lt;
+
+    if (source.startsWith('<!--', pos)) {
+      const endComment = source.indexOf('-->', pos + 4);
+      const nextPos = endComment === -1 ? source.length : endComment + 3;
+      line += countNewlines(source.slice(pos, nextPos));
+      pos = nextPos;
+      continue;
+    }
+
+    const nextCh = source[pos + 1];
+    if (!nextCh || !isAsciiAlpha(nextCh)) {
+      pos += 1;
+      continue;
+    }
+
+    const tagLine = line;
+    let nameEnd = pos + 2;
+    while (nameEnd < source.length && isTagNameChar(source[nameEnd])) {
+      nameEnd += 1;
+    }
+    const tagName = source.slice(pos + 1, nameEnd).toLowerCase();
+    const parsed = readTagAttributes(source, nameEnd);
+    line += countNewlines(source.slice(pos, parsed.nextPos));
+    pos = parsed.nextPos;
+
+    let scriptBody = null;
+    if (tagName === 'script' && !parsed.selfClosing) {
+      const lowerRest = source.slice(pos).toLowerCase();
+      const closeMatch = /<\/script\b[^>]*>/.exec(lowerRest);
+      if (closeMatch) {
+        scriptBody = source.slice(pos, pos + closeMatch.index);
+        const endPos = pos + closeMatch.index + closeMatch[0].length;
+        line += countNewlines(source.slice(pos, endPos));
+        pos = endPos;
+      } else {
+        scriptBody = source.slice(pos);
+        line += countNewlines(scriptBody);
+        pos = source.length;
+      }
+    }
+
+    tags.push({ tagName, line: tagLine, attrs: parsed.attrs, scriptBody });
+  }
+
+  return tags;
 }
 
 /**
  * Statically lint HTML for strict CSP compliance:
+ * - Uses a quote-aware state-machine HTML tokenizer (immune to `>`/`<` inside quoted attributes)
  * - Forbids inline `<script>` elements lacking `src` (except valid `application/ld+json` when `allowJsonLd` is true)
  * - Forbids inline `on*` DOM event handler attributes (`onclick`, `onload`, `onerror`, ...)
  * - Forbids `javascript:`, `vbscript:`, and `data:text/html` URIs
  */
 export function lintHtmlCsp(html, { allowJsonLd = true } = {}) {
   const violations = [];
-  const source = String(html ?? '').replace(/<!--[\s\S]*?-->/g, (comment) =>
-    comment.replace(/[^\n]/g, ' ')
-  );
-
-  const scriptBlockRe = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
-  for (const match of source.matchAll(scriptBlockRe)) {
-    const line = lineNumberAt(source, match.index);
-    const attrs = parseAttributes(match[1]);
-    const attrMap = new Map(attrs.map((a) => [a.name, a.value]));
-    const src = (attrMap.get('src') ?? '').trim();
-    const type = (attrMap.get('type') ?? '').trim().toLowerCase();
-    const body = match[2];
-
-    if (!src) {
-      if (allowJsonLd && type === 'application/ld+json') {
-        try {
-          JSON.parse(body);
-        } catch {
-          violations.push({
-            line,
-            rule: CspRule.INVALID_JSON_LD,
-            message: 'Inline <script type="application/ld+json"> contains malformed JSON',
-          });
-        }
-      } else {
-        violations.push({
-          line,
-          rule: CspRule.NO_INLINE_SCRIPT,
-          message: 'Inline <script> without external src violates strict script-src CSP',
-        });
-      }
-    } else if (body.trim().length > 0) {
-      violations.push({
-        line,
-        rule: CspRule.NO_HYBRID_SCRIPT,
-        message: '<script src="..."> must not also contain inline script body',
-      });
-    }
-  }
-
-  const tagRe = /<([A-Za-z][A-Za-z0-9:-]*)\b([^<>]*?)>/g;
+  const source = String(html ?? '');
   const urlAttrs = new Set(['href', 'src', 'action', 'formaction', 'xlink:href', 'poster']);
 
-  for (const match of source.matchAll(tagRe)) {
-    const line = lineNumberAt(source, match.index);
-    const attrs = parseAttributes(match[2]);
+  for (const token of tokenizeHtmlOpeningTags(source)) {
+    const { tagName, line, attrs, scriptBody } = token;
+    if (tagName === 'script' && scriptBody !== null) {
+      const attrMap = new Map(attrs.map((a) => [a.name, a.value]));
+      const src = (attrMap.get('src') ?? '').trim();
+      const type = (attrMap.get('type') ?? '').trim().toLowerCase();
+
+      if (!src) {
+        if (allowJsonLd && type === 'application/ld+json') {
+          try {
+            JSON.parse(scriptBody);
+          } catch {
+            violations.push({
+              line,
+              rule: CspRule.INVALID_JSON_LD,
+              message: 'Inline <script type="application/ld+json"> contains malformed JSON',
+            });
+          }
+        } else {
+          violations.push({
+            line,
+            rule: CspRule.NO_INLINE_SCRIPT,
+            message: 'Inline <script> without external src violates strict script-src CSP',
+          });
+        }
+      } else if (scriptBody.trim().length > 0) {
+        violations.push({
+          line,
+          rule: CspRule.NO_HYBRID_SCRIPT,
+          message: '<script src="..."> must not also contain inline script body',
+        });
+      }
+    }
+
     for (const { name, value } of attrs) {
       if (name.startsWith('on') && name.length > 2) {
         violations.push({

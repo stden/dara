@@ -7,6 +7,7 @@ Modular, composable open-source building blocks for Rust/Axum services, Remote M
 | Package | Ecosystem | Description |
 | :--- | :--- | :--- |
 | [`dara-config`](crates/dara-config) | Rust | Typed environment variable loaders, validated `Port` & `HttpServerConfig`, and optional `.env` support |
+| [`dara-http-client`](crates/dara-http-client) | Rust | Pooled outbound `reqwest::Client` configuration, `RetryPolicy` (`Retry-After`), bounded byte reader, and correlation header helpers |
 | [`dara-service`](crates/dara-service) | Rust | Axum HTTP bootstrap with graceful `SIGINT`/`SIGTERM` shutdown, `/health`, `/live`, extensible `/readyz`, RFC 9457 `ProblemDetails`, panic containment, request logging, and constant-time `BearerAuth` |
 | [`dara-mcp-oauth`](crates/dara-mcp-oauth) | Rust | Remote MCP OAuth 2.1 server for Axum (`/.well-known/*` RFC 8414 & RFC 9728, Dynamic Client Registration, PKCE `S256`, HTML consent, refresh rotation + replay lineage revocation, `InMemoryOAuthStore` / `sqlx-postgres`, popup CORS/COOP/CORP headers, and `WriteGuard`) |
 | [`dara-mcp-server`](crates/dara-mcp-server) | Rust | Stateless Streamable HTTP MCP JSON-RPC 2.0 server (`initialize`, `tools/*`, `resources/*`, `prompts/*`, batch dispatch, `/mcp/status`, `/.well-known/mcp.json`) |

@@ -168,6 +168,28 @@ test('lintHtmlCsp covers comments, JSON-LD, hybrid scripts, srcdoc, attribute st
   );
   assert.equal(jsonLdRejected[0].rule, CspRule.NO_INLINE_SCRIPT);
   assert.deepEqual(lintHtmlCsp(null), []);
+
+  // State-machine HTML tokenizer catches handlers hidden after `>`/`<` in quoted attributes and handles edge syntax
+  const quotedAngleBypass = lintHtmlCsp(
+    '<!-- trailing comment\nwith line -->' +
+      '<p>math: 2 < 5</p>' +
+      '<button disabled title="1 > 0" onclick="alert(1)">Click</button>' +
+      "<a data-expr='a < b' href='javascript:void(0)'>Go</a>" +
+      '<input data-flag = unquoted_val / >' +
+      '<img src="/ok.png" />' +
+      '<script src="/ext.js" />'
+  );
+  assert.ok(quotedAngleBypass.some((v) => v.rule === CspRule.NO_INLINE_EVENT_HANDLER));
+  assert.ok(quotedAngleBypass.some((v) => v.rule === CspRule.NO_DANGEROUS_URI));
+
+  // Unclosed tag/quote/script/comment inputs must not hang and still catch inline script
+  assert.equal(lintHtmlCsp('<div id="unclosed')[0], undefined);
+  assert.equal(lintHtmlCsp('<div data-x=val')[0], undefined);
+  assert.deepEqual(lintHtmlCsp('<!-- unclosed comment'), []);
+  assert.equal(lintHtmlCsp('<script>bad()')[0].rule, CspRule.NO_INLINE_SCRIPT);
+  assert.deepEqual(lintHtmlCsp('<div'), []);
+  assert.deepEqual(lintHtmlCsp('<div '), []);
+  assert.deepEqual(lintHtmlCsp('<div !!>'), []);
 });
 
 test('auditStaticSite, checkPerfBudget, and runCli cover success, missing files, budget limits, and CLI paths', () => {

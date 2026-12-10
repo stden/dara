@@ -197,12 +197,15 @@ impl FromRequestParts<Arc<McpOAuthState>> for McpPrincipal {
 }
 
 /// Middleware enforcing a valid OAuth 2.1 Bearer access token on `/mcp` routes and
-/// inserting [`McpPrincipal`] into request extensions.
+/// inserting [`McpPrincipal`] into request extensions (CORS `OPTIONS` preflights pass through).
 pub async fn require_mcp_auth(
     State(state): State<Arc<McpOAuthState>>,
     mut req: Request,
     next: Next,
 ) -> Response {
+    if req.method() == axum::http::Method::OPTIONS {
+        return next.run(req).await;
+    }
     match verify_headers(&state, req.headers()).await {
         Ok(principal) => {
             req.extensions_mut().insert(principal);

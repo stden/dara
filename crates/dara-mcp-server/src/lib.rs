@@ -18,6 +18,9 @@ pub use protocol::{
 };
 pub use registry::{
     BoxFuture, DispatchOutcome, McpPrompt, McpRequestContext, McpResource, McpServer,
-    McpServerBuilder, McpTool,
+    McpServerBuilder, McpTool, ToolPolicyFn,
 };
-pub use router::{mcp_router, mcp_router_at};
+pub use router::{
+    mcp_public_router, mcp_public_router_at, mcp_router, mcp_router_at, mcp_rpc_router,
+    mcp_rpc_router_at,
+};

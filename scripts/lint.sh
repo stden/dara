@@ -28,6 +28,7 @@ fi
 if command -v cargo-machete >/dev/null 2>&1; then
   cargo machete \
     crates/dara-config \
+    crates/dara-http-client \
     crates/dara-service \
     crates/dara-mcp-oauth \
     crates/dara-mcp-server \

@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
-use http::HeaderMap;
+use http::{Extensions, HeaderMap};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -14,6 +14,13 @@ use crate::protocol::{
 
 /// Boxed future alias returned by [`McpTool`], [`McpResource`], and [`McpPrompt`].
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Synchronous authorization policy hook evaluated before invoking an [`McpTool`].
+///
+/// Returning `Err(message)` turns the tool call into a protocol-level `ToolResult::error(message)`
+/// without running the underlying tool implementation.
+pub type ToolPolicyFn =
+    Arc<dyn Fn(&McpRequestContext, &ToolDefinition) -> Result<(), String> + Send + Sync>;
 
 const DEFAULT_MAX_BATCH_SIZE: usize = 32;
 
@@ -51,6 +58,7 @@ pub struct McpRequestContext {
     pub headers: HeaderMap,
     pub session_id: Option<String>,
     pub protocol_version: McpProtocolVersion,
+    pub extensions: Arc<Extensions>,
 }
 
 impl McpRequestContext {
@@ -65,7 +73,21 @@ impl McpRequestContext {
             headers,
             session_id,
             protocol_version,
+            extensions: Arc::new(Extensions::new()),
         }
+    }
+
+    /// Attach HTTP request extensions (such as verified OAuth principals or request IDs).
+    #[must_use]
+    pub fn with_extensions(mut self, extensions: Extensions) -> Self {
+        self.extensions = Arc::new(extensions);
+        self
+    }
+
+    /// Retrieve an extension value inserted by upstream Axum middleware (e.g., `McpPrincipal`).
+    #[must_use]
+    pub fn extension<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.extensions.get::<T>()
     }
 }
 
@@ -131,6 +153,7 @@ pub struct McpServer {
     resources: BTreeMap<String, Arc<dyn McpResource>>,
     prompts: BTreeMap<String, Arc<dyn McpPrompt>>,
     max_batch_size: usize,
+    tool_policy: Option<ToolPolicyFn>,
 }
 
 /// Builder for [`McpServer`].
@@ -140,6 +163,7 @@ pub struct McpServerBuilder {
     resources: Vec<Arc<dyn McpResource>>,
     prompts: Vec<Arc<dyn McpPrompt>>,
     max_batch_size: usize,
+    tool_policy: Option<ToolPolicyFn>,
 }
 
 impl McpServer {
@@ -152,6 +176,7 @@ impl McpServer {
             resources: Vec::new(),
             prompts: Vec::new(),
             max_batch_size: DEFAULT_MAX_BATCH_SIZE,
+            tool_policy: None,
         }
     }
 
@@ -172,6 +197,10 @@ impl McpServer {
         map.insert("name".to_string(), json!(self.info.name));
         map.insert("title".to_string(), json!(self.info.title));
         map.insert("version".to_string(), json!(self.info.version));
+        map.insert(
+            "mcpVersion".to_string(),
+            json!(McpProtocolVersion::default().as_str()),
+        );
         map.insert("transport".to_string(), json!("streamable-http"));
         map.insert("protocolVersions".to_string(), json!(versions));
         map.insert("tools".to_string(), json!(self.tools.len()));
@@ -401,6 +430,16 @@ impl McpServer {
                     .unwrap_or(Value::Null),
             );
         };
+        if let Some(reason) = self
+            .tool_policy
+            .as_ref()
+            .and_then(|policy| policy(ctx, tool.definition()).err())
+        {
+            return jsonrpc_ok(
+                id,
+                serde_json::to_value(ToolResult::error(reason)).unwrap_or(Value::Null),
+            );
+        }
         let args = params
             .get("arguments")
             .cloned()
@@ -485,6 +524,16 @@ impl McpServerBuilder {
         self
     }
 
+    /// Attach a pre-call authorization policy evaluated before every tool execution.
+    #[must_use]
+    pub fn with_tool_policy<F>(mut self, policy: F) -> Self
+    where
+        F: Fn(&McpRequestContext, &ToolDefinition) -> Result<(), String> + Send + Sync + 'static,
+    {
+        self.tool_policy = Some(Arc::new(policy));
+        self
+    }
+
     /// Validate registrations and build the immutable [`McpServer`].
     pub fn build(self) -> Result<McpServer, McpServerError> {
         if self.max_batch_size == 0 {
@@ -525,6 +574,7 @@ impl McpServerBuilder {
             resources,
             prompts,
             max_batch_size: self.max_batch_size,
+            tool_policy: self.tool_policy,
         })
     }
 }

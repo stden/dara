@@ -23,6 +23,7 @@ Do not create competing root instruction files (`CLAUDE.md`, `GEMINI.md`, `CODEX
 | Package | Language | Purpose | Allowed Internal Dependencies |
 | :--- | :--- | :--- | :--- |
 | `crates/dara-config` | Rust | Typed environment variable parsing, port/bind validation (`HttpServerConfig`), `.env` loader | None (foundation crate) |
+| `crates/dara-http-client` | Rust | Shared outbound `HttpClientConfig`, `RetryPolicy`, `Retry-After` parser, bounded response reader, and correlation header helpers | None (foundation crate) |
 | `crates/dara-service` | Rust | Axum HTTP bootstrap, graceful shutdown, `/health`, `/live`, `/readyz`, RFC 9457 `ProblemDetails`, panic handler, request logging, `BearerAuth` | `dara-config` |
 | `crates/dara-mcp-oauth` | Rust | Remote MCP OAuth 2.1 + PKCE `S256` + DCR + `.well-known` + `OAuthStore` (`InMemoryOAuthStore`, optional `sqlx-postgres`) + `WriteGuard` | None (or `dara-config` only) |
 | `crates/dara-mcp-server` | Rust | Stateless Streamable HTTP MCP JSON-RPC 2.0 server (`initialize`, `tools/*`, `resources/*`, `prompts/*`, batch, `/.well-known/mcp.json`) | None (composable with `dara-mcp-oauth`) |
@@ -41,7 +42,7 @@ Do not create competing root instruction files (`CLAUDE.md`, `GEMINI.md`, `CODEX
 
 ### Strict Dependency Rule
 
-Keep crates orthogonal and narrow. Higher-level or sibling integration crates (`dara-mcp-oauth`, `dara-oidc`, `dara-rag`, `dara-linear`, `dara-gsheets`, `dara-rules-dsl`) **must not** depend on one another. Application crates may depend on `dara-config` where appropriate, ensuring consumers of `dara-mcp-oauth` never compile vector-database or spreadsheet dependencies.
+Keep crates orthogonal and narrow. Higher-level or sibling integration crates (`dara-mcp-oauth`, `dara-oidc`, `dara-rag`, `dara-linear`, `dara-gsheets`, `dara-rules-dsl`) **must not** depend on one another. Application and integration crates may depend on foundation crates (`dara-config`, `dara-http-client`) where appropriate, ensuring consumers of `dara-mcp-oauth` never compile vector-database or spreadsheet dependencies.
 
 ---
 
