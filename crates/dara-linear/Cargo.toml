@@ -1,0 +1,25 @@
+[package]
+name = "dara-linear"
+description = "Typed async GraphQL client for the Linear issue tracking API"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["linear", "graphql", "issues", "api-client"]
+categories = ["api-bindings", "web-programming::http-client"]
+
+[dependencies]
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+wiremock.workspace = true
+
+[lints]
+workspace = true
