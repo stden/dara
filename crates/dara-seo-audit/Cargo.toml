@@ -1,0 +1,19 @@
+[package]
+name = "dara-seo-audit"
+description = "Deterministic technical SEO and GEO parsers/auditors for robots.txt (with AI crawler checks), sitemap.xml, llms.txt, and HTML metadata"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["seo", "geo", "robots", "sitemap", "llms-txt"]
+categories = ["web-programming", "parser-implementations"]
+
+[dependencies]
+serde.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

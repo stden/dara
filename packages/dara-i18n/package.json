@@ -1,0 +1,23 @@
+{
+  "name": "dara-i18n",
+  "version": "0.1.0",
+  "description": "Zero-dependency Node 22+ ESM multilingual locale helpers, Svelte-compatible reactive locale store, and locale completeness auditor",
+  "author": "stden <super.denis@gmail.com>",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/stden/dara.git",
+    "directory": "packages/dara-i18n"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test-coverage-include='src/**/*.mjs' test/*.test.mjs"
+  }
+}

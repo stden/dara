@@ -1,0 +1,77 @@
+name: Lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-lint:
+    name: Rust (fmt, clippy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-lint
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+  python-lint:
+    name: Python (ruff, mypy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
+      - name: Run Ruff lint
+        run: uv run --directory python/dara-ssot ruff check .
+      - name: Run Ruff format check
+        run: uv run --directory python/dara-ssot ruff format --check .
+      - name: Run strict Mypy
+        run: uv run --directory python/dara-ssot mypy --strict src tests
+
+  node-lint:
+    name: Node (eslint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Run ESLint
+        run: >-
+          npx --yes eslint@10 --config packages/dara-geo-lint/eslint.config.mjs
+          packages/dara-geo-lint/src
+          packages/dara-geo-lint/bin
+          packages/dara-geo-lint/test
+          packages/dara-geo-lint/benchmarks
+
+  repo-lint:
+    name: Shell, YAML & Actions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
+      - name: Check shell scripts with ShellCheck
+        run: shellcheck -S warning scripts/*.sh
+      - name: Check YAML with yamllint
+        run: uvx yamllint -c .yamllint.yml .yamllint.yml .pre-commit-config.yaml .github/workflows/*.yml
+      - name: Check workflows with actionlint
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@latest
+          "$(go env GOPATH)/bin/actionlint"

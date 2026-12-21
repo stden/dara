@@ -1,0 +1,92 @@
+{
+  "facts": {
+    "company_name": "Acme Corp",
+    "primary_domain": "https://acme.example.com",
+    "report_period": "FY 2026 Operating Summary"
+  },
+  "metrics": {
+    "active_customers": {
+      "display": "420",
+      "label": "Active Enterprise Accounts",
+      "unit": "",
+      "value": "420"
+    },
+    "net_retention_pct": {
+      "display": "118.5%",
+      "label": "Net Dollar Retention",
+      "unit": "%",
+      "value": "118.5"
+    },
+    "uptime_pct": {
+      "display": "99.98%",
+      "label": "Platform Availability",
+      "unit": "%",
+      "value": "99.98"
+    }
+  },
+  "money": {
+    "revenue_annual": {
+      "amount": "650000.00",
+      "currency": "USD",
+      "formatted": "$650,000",
+      "label": "FY26 Annual Revenue",
+      "minor_units": 65000000
+    },
+    "revenue_q1": {
+      "amount": "120000.00",
+      "currency": "USD",
+      "formatted": "$120,000",
+      "label": "Q1 Subscription Revenue",
+      "minor_units": 12000000
+    },
+    "revenue_q2": {
+      "amount": "145000.00",
+      "currency": "USD",
+      "formatted": "$145,000",
+      "label": "Q2 Subscription Revenue",
+      "minor_units": 14500000
+    },
+    "revenue_q3": {
+      "amount": "175000.00",
+      "currency": "USD",
+      "formatted": "$175,000",
+      "label": "Q3 Subscription Revenue",
+      "minor_units": 17500000
+    },
+    "revenue_q4": {
+      "amount": "210000.00",
+      "currency": "USD",
+      "formatted": "$210,000",
+      "label": "Q4 Subscription Revenue",
+      "minor_units": 21000000
+    },
+    "tier_pro_monthly": {
+      "amount": "49.00",
+      "currency": "USD",
+      "formatted": "$49/mo",
+      "label": "Pro Plan",
+      "minor_units": 4900
+    }
+  },
+  "namespace": "acme_cloud_fy26",
+  "series": {
+    "quarterly_revenue_k": [
+      {
+        "label": "Q1",
+        "value": "120"
+      },
+      {
+        "label": "Q2",
+        "value": "145"
+      },
+      {
+        "label": "Q3",
+        "value": "175"
+      },
+      {
+        "label": "Q4",
+        "value": "210"
+      }
+    ]
+  }
+}

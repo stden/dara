@@ -1,0 +1,23 @@
+{
+  "name": "dara-seo-schema",
+  "version": "0.1.0",
+  "description": "Zero-dependency Node 22+ ESM builders for script-safe Schema.org JSON-LD, canonical URLs, and hreflang link sets",
+  "author": "stden <super.denis@gmail.com>",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/stden/dara.git",
+    "directory": "packages/dara-seo-schema"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test-coverage-include='src/**/*.mjs' test/*.test.mjs"
+  }
+}

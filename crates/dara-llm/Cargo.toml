@@ -1,0 +1,26 @@
+[package]
+name = "dara-llm"
+description = "Unified async LLM chat client for Ollama and OpenAI-compatible APIs with token usage tracking and fallback routing"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["llm", "ollama", "openai", "ai", "chat"]
+categories = ["web-programming::http-client", "asynchronous"]
+
+[dependencies]
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+wiremock.workspace = true
+
+[lints]
+workspace = true

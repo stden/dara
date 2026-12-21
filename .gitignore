@@ -1,0 +1,27 @@
+/target/
+Cargo.lock
+
+# Python
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.coverage
+.pytest_cache/
+.ruff_cache/
+.venv/
+dist/
+build/
+uv.lock
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Typst / generated previews
+*.pdf
+
+# Local environment & editor state
+.env
+.env.*
+.DS_Store
+*.swp

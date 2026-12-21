@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 280" width="560" height="280" role="img" aria-label="Quarterly Revenue K">
+  <title>Quarterly Revenue K</title>
+  <rect x="0" y="0" width="560" height="280" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+  <text x="48.00" y="28" font-family="system-ui, sans-serif" font-size="15" font-weight="600" fill="#0f172a">Quarterly Revenue K</text>
+  <line x1="48.00" y1="236.00" x2="536.00" y2="236.00" stroke="#e2e8f0" stroke-dasharray="3 3"/>
+  <line x1="48.00" y1="190.00" x2="536.00" y2="190.00" stroke="#e2e8f0" stroke-dasharray="3 3"/>
+  <line x1="48.00" y1="144.00" x2="536.00" y2="144.00" stroke="#e2e8f0" stroke-dasharray="3 3"/>
+  <line x1="48.00" y1="98.00" x2="536.00" y2="98.00" stroke="#e2e8f0" stroke-dasharray="3 3"/>
+  <line x1="48.00" y1="52.00" x2="536.00" y2="52.00" stroke="#e2e8f0" stroke-dasharray="3 3"/>
+  <rect x="73.62" y="130.86" width="70.76" height="105.14" rx="4" fill="#1d4ed8"/>
+  <text x="109.00" y="124.86" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="600" fill="#1e293b">120</text>
+  <text x="109.00" y="256.00" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" fill="#475569">Q1</text>
+  <rect x="195.62" y="108.95" width="70.76" height="127.05" rx="4" fill="#1d4ed8"/>
+  <text x="231.00" y="102.95" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="600" fill="#1e293b">145</text>
+  <text x="231.00" y="256.00" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" fill="#475569">Q2</text>
+  <rect x="317.62" y="82.67" width="70.76" height="153.33" rx="4" fill="#1d4ed8"/>
+  <text x="353.00" y="76.67" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="600" fill="#1e293b">175</text>
+  <text x="353.00" y="256.00" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" fill="#475569">Q3</text>
+  <rect x="439.62" y="52.00" width="70.76" height="184.00" rx="4" fill="#1d4ed8"/>
+  <text x="475.00" y="46.00" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="600" fill="#1e293b">210</text>
+  <text x="475.00" y="256.00" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" fill="#475569">Q4</text>
+</svg>
