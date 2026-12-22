@@ -18,6 +18,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "coverage": "node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test-coverage-include='src/**/*.mjs' test/*.test.mjs"
+    "coverage": "node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test-coverage-include='src/**/*.mjs' test/*.test.mjs",
+    "bench": "node benchmarks/bench-seo-schema.mjs"
   }
 }

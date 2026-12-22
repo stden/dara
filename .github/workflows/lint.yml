@@ -58,6 +58,12 @@ jobs:
           packages/dara-geo-lint/bin
           packages/dara-geo-lint/test
           packages/dara-geo-lint/benchmarks
+          packages/dara-i18n/src
+          packages/dara-i18n/test
+          packages/dara-i18n/benchmarks
+          packages/dara-seo-schema/src
+          packages/dara-seo-schema/test
+          packages/dara-seo-schema/benchmarks
 
   repo-lint:
     name: Shell, YAML & Actions

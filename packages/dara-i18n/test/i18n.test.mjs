@@ -55,3 +55,36 @@ test('createLocaleStore notifies subscribers on change and supports pick()', () 
 	store.set('en');
 	assert.deepEqual(seen, ['ru', 'et']);
 });
+
+test('createLocaleStore supports multiple independent subscribers and BCP-47 regional tags', () => {
+	const store = createLocaleStore(['en-us', 'pt-br', 'et'], 'PT_BR');
+	assert.equal(store.get(), 'pt-br');
+
+	const first = [];
+	const second = [];
+	const unsubFirst = store.subscribe((loc) => first.push(loc));
+	const unsubSecond = store.subscribe((loc) => second.push(loc));
+
+	store.set('et-EE');
+	unsubFirst();
+	store.set('unknown-XX');
+
+	assert.deepEqual(first, ['pt-br', 'et']);
+	assert.deepEqual(second, ['pt-br', 'et', 'en-us']);
+	assert.equal(store.pick({ 'pt-br': 'Olá', et: 'Tere' }, 'et'), 'Tere');
+	unsubSecond();
+});
+
+test('auditLocaleCompleteness flags null, undefined, and empty strings while preserving falsy non-strings', () => {
+	assert.deepEqual(
+		auditLocaleCompleteness({ en: '', ru: null, et: undefined, fi: 0, de: false }, [
+			'en',
+			'ru',
+			'et',
+			'fi',
+			'de'
+		]),
+		['en', 'ru', 'et']
+	);
+	assert.deepEqual(auditLocaleCompleteness(null, ['en', 'et']), ['en', 'et']);
+});

@@ -146,3 +146,30 @@ test('event, faq, and breadcrumb builders produce valid Schema.org structures', 
 	]);
 	assert.equal(crumbs.itemListElement[1].position, 2);
 });
+
+test('serializeJsonLd round-trips valid JSON after escaping adversarial script breakouts', () => {
+	const payload = {
+		'@context': 'https://schema.org',
+		'@type': 'WebPage',
+		name: '<!--</script><script>alert("xss")</script>--> & \u2028\u2029'
+	};
+	const serialized = serializeJsonLd(payload);
+	assert.ok(!serialized.includes('<'));
+	assert.ok(!serialized.includes('>'));
+	assert.ok(!serialized.includes('&'));
+	assert.deepEqual(JSON.parse(serialized), payload);
+});
+
+test('hreflangLinks preserves all locale entries and normalizes trailing slashes consistently', () => {
+	const links = hreflangLinks(
+		'https://example.test/subpath?ignored=1',
+		{ et: '/', ru: '/ru/teenused/', en: 'en/services/?q=1#hero' },
+		'et'
+	);
+	assert.deepEqual(links, [
+		{ hreflang: 'et', href: 'https://example.test/' },
+		{ hreflang: 'ru', href: 'https://example.test/ru/teenused' },
+		{ hreflang: 'en', href: 'https://example.test/en/services' },
+		{ hreflang: 'x-default', href: 'https://example.test/' }
+	]);
+});

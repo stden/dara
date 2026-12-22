@@ -16,6 +16,8 @@ use axum::{
     Json, Router,
 };
 use cucumber::{given, then, when, World};
+use dara_auth_jwt::{create_access_token, verify_access_token, JwtConfig, JwtSecret};
+use dara_http_client::{validate_url, SsrfPolicy};
 use dara_mcp_oauth::{
     compute_s256_challenge, generate_opaque_token, oauth_router, require_mcp_auth,
     InMemoryOAuthStore, McpAuthRejection, McpOAuthConfig, McpOAuthState, McpPrincipal, Scope,
@@ -33,6 +35,8 @@ use dara_rate_limit::{
     rate_limit_middleware, IpRateLimiter, ProxyTrust, RateLimitConfig, RateLimitState,
 };
 use dara_rules_dsl::{CodegenTarget, RuleSet, RuleValue};
+use dara_sanitize::{escape_html, safe_json_ld};
+use dara_seo_audit::{audit_ai_crawlers, parse_robots_txt, AiCrawlerStatus, RobotsRuleset};
 use dara_service::{
     constant_time_eq_str, probes_router, ApiError, AuthRealm, BearerAuth, BearerSubject,
     ReadinessRegistry,
@@ -78,6 +82,13 @@ struct DaraWorld {
     dispatcher: Option<FanoutDispatcher>,
     recorded_notifiers: Vec<Arc<InMemoryNotifier>>,
     notify_outcomes: Vec<DeliveryOutcome>,
+
+    jwt_config: Option<JwtConfig>,
+    issued_jwt: String,
+    sanitized_html: String,
+    sanitized_json_ld: String,
+    robots_rules: Option<RobotsRuleset>,
+    ai_crawler_audit: Vec<AiCrawlerStatus>,
 }
 
 async fn send_req(app: &Router, req: Request<Body>) -> (u16, Value) {
@@ -684,6 +695,84 @@ fn then_notify_recorded(world: &mut DaraWorld) {
         .recorded_notifiers
         .iter()
         .all(|n| n.recorded().len() == 1));
+}
+
+#[given(regex = r#"^a JWT configuration with issuer "([^"]+)" and audience "([^"]+)"$"#)]
+fn given_jwt_config(world: &mut DaraWorld, issuer: String, audience: String) {
+    let secret = JwtSecret::try_new("synthetic-bdd-jwt-signing-secret-32-bytes!").unwrap();
+    world.jwt_config = Some(JwtConfig::try_new(secret, issuer, audience).unwrap());
+}
+
+#[when(regex = r#"^I issue an access token for subject "([^"]+)" with role "([^"]+)"$"#)]
+fn when_issue_jwt(world: &mut DaraWorld, subject: String, role: String) {
+    let cfg = world.jwt_config.as_ref().unwrap();
+    world.issued_jwt = create_access_token(cfg, &subject, None, Some(role)).unwrap();
+}
+
+#[then(regex = r#"^verifying the issued token returns subject "([^"]+)" with role "([^"]+)"$"#)]
+fn then_verify_jwt(world: &mut DaraWorld, expected_sub: String, expected_role: String) {
+    let cfg = world.jwt_config.as_ref().unwrap();
+    let claims = verify_access_token(cfg, &world.issued_jwt).unwrap();
+    assert_eq!(claims.sub, expected_sub);
+    assert!(claims.has_role(&expected_role));
+}
+
+#[then("verifying a tampered token is rejected")]
+fn then_tampered_jwt_rejected(world: &mut DaraWorld) {
+    let cfg = world.jwt_config.as_ref().unwrap();
+    let mut tampered = world.issued_jwt.clone();
+    tampered.push('x');
+    assert!(verify_access_token(cfg, &tampered).is_err());
+}
+
+#[when("I sanitize an untrusted script breakout payload for HTML and JSON-LD")]
+fn when_sanitize_payload(world: &mut DaraWorld) {
+    let raw = r#"</script><script>alert("xss")</script> & ok"#;
+    world.sanitized_html = escape_html(raw);
+    world.sanitized_json_ld = safe_json_ld(&json!({ "text": raw })).unwrap();
+}
+
+#[then("neither sanitized output contains a raw closing script tag")]
+fn then_sanitized_safe(world: &mut DaraWorld) {
+    assert!(!world.sanitized_html.contains("</script>"));
+    assert!(!world.sanitized_json_ld.contains("</script>"));
+}
+
+#[then(regex = r#"^SSRF policy blocks "([^"]+)" while allowing "([^"]+)"$"#)]
+fn then_ssrf_policy(world: &mut DaraWorld, blocked: String, allowed: String) {
+    let _ = world;
+    let policy = SsrfPolicy::default();
+    assert!(validate_url(&blocked, &policy).is_err());
+    assert!(validate_url(&allowed, &policy).is_ok());
+}
+
+#[given(regex = r#"^a robots\.txt blocking "([^"]+)" and allowing "([^"]+)"$"#)]
+fn given_robots_txt(world: &mut DaraWorld, blocked_bot: String, allowed_bot: String) {
+    let raw =
+        format!("User-agent: {blocked_bot}\nDisallow: /\n\nUser-agent: {allowed_bot}\nAllow: /\n");
+    world.robots_rules = Some(parse_robots_txt(&raw));
+}
+
+#[when(regex = r#"^I audit AI crawlers on path "([^"]+)"$"#)]
+fn when_audit_crawlers(world: &mut DaraWorld, path: String) {
+    let rules = world.robots_rules.as_ref().unwrap();
+    world.ai_crawler_audit = audit_ai_crawlers(rules, &path);
+}
+
+#[then(regex = r#"^crawler "([^"]+)" is disallowed and crawler "([^"]+)" is allowed$"#)]
+fn then_crawler_audit(world: &mut DaraWorld, blocked_bot: String, allowed_bot: String) {
+    let blocked = world
+        .ai_crawler_audit
+        .iter()
+        .find(|s| s.user_agent == blocked_bot)
+        .unwrap();
+    let allowed = world
+        .ai_crawler_audit
+        .iter()
+        .find(|s| s.user_agent == allowed_bot)
+        .unwrap();
+    assert!(!blocked.allowed);
+    assert!(allowed.allowed);
 }
 
 #[tokio::main]

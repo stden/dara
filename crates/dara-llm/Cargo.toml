@@ -19,8 +19,13 @@ thiserror.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 tokio.workspace = true
 wiremock.workspace = true
+
+[[bench]]
+name = "llm_bench"
+harness = false
 
 [lints]
 workspace = true

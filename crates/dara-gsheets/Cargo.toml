@@ -21,8 +21,13 @@ tokio.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 getrandom.workspace = true
 wiremock.workspace = true
+
+[[bench]]
+name = "gsheets_bench"
+harness = false
 
 [lints]
 workspace = true

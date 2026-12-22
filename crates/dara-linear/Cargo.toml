@@ -19,7 +19,12 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 wiremock.workspace = true
+
+[[bench]]
+name = "linear_bench"
+harness = false
 
 [lints]
 workspace = true

@@ -208,3 +208,33 @@ fn html_seo_extractor_parses_metadata_headings_images_links_and_json_ld() {
         parse_sitemap_xml("<urlset><url><loc>https://example.test/no-close</url></urlset>");
     assert!(sm_edge.entries.is_empty());
 }
+
+#[test]
+fn seo_audit_handles_case_insensitive_agents_and_large_sitemaps() {
+    let rules = parse_robots_txt(
+        "User-agent: *\nDisallow: /private/\n\nUser-agent: gptbot\nAllow: /private/docs\nDisallow: /private/\n",
+    );
+    assert!(evaluate_robots_path(
+        &rules,
+        "GPTBot",
+        "/private/docs/guide"
+    ));
+    assert!(!evaluate_robots_path(&rules, "GPTBot", "/private/secret"));
+    assert!(!evaluate_robots_path(
+        &rules,
+        "Googlebot",
+        "/private/docs/guide"
+    ));
+
+    let mut xml = String::from(r#"<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">"#);
+    for i in 0..200 {
+        xml.push_str(&format!("<url><loc>https://example.test/p/{i}</loc></url>"));
+    }
+    xml.push_str("<url><loc>https://example.test/p/0</loc></url></urlset>");
+
+    let report = parse_sitemap_xml(&xml);
+    assert_eq!(report.entries.len(), 201);
+    assert_eq!(report.duplicate_urls, vec!["https://example.test/p/0"]);
+    assert!(report.non_https_urls.is_empty());
+    assert!(report.invalid_urls.is_empty());
+}

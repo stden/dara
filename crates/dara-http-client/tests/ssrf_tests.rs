@@ -194,3 +194,22 @@ async fn ssrf_safe_client_validates_redirects_and_limits_hops() {
         .await;
     assert!(looped.is_err());
 }
+
+#[test]
+fn ssrf_blocks_cloud_metadata_and_ipv4_mapped_ipv6_private_targets() {
+    let policy = SsrfPolicy::default();
+    for blocked_url in [
+        "http://169.254.169.254/latest/meta-data/",
+        "https://100.64.0.1/internal",
+        "http://[::ffff:169.254.169.254]/latest/meta-data/",
+        "http://[::ffff:10.0.0.1]/admin",
+        "https://sub.localhost/secret",
+        "https://localhost./secret",
+        "https://api.local/secret",
+    ] {
+        assert!(
+            validate_url(blocked_url, &policy).is_err(),
+            "expected SSRF policy to reject {blocked_url}"
+        );
+    }
+}

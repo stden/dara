@@ -144,3 +144,36 @@ fn sql_like_escaping_and_image_magic_byte_sniffing() {
     );
     assert_eq!(sniff_image_format(b"hi"), None);
 }
+
+#[test]
+fn adversarial_xss_and_scheme_smuggling_inputs_are_neutralized() {
+    let polyglot = r#"jaVasCript:/*-/*`/*\`/*'/*"/**/(/* */oNcliCk=alert() )//</stYle/</titLe/</teXtarEa/</scRipt/--!>\x3csVg/<sVg/oNloAd=alert()//>\x3e"#;
+    let escaped = escape_html(polyglot);
+    assert!(!escaped.contains('<'));
+    assert!(!escaped.contains('>'));
+    assert!(!escaped.contains('"'));
+    assert!(!escaped.contains('\''));
+
+    let ld = safe_json_ld(&json!({ "bio": polyglot })).unwrap();
+    assert!(!ld.contains('<'));
+    assert!(!ld.contains('>'));
+    assert!(!ld.contains('&'));
+
+    for bad_href in [
+        "JaVaScRiPt:alert(1)",
+        "vbscript:msgbox(1)",
+        "file:///etc/passwd",
+        "https://example.test/a\r\nb",
+        "https://example.test/a\0b",
+        "///evil.example/path",
+    ] {
+        assert!(
+            validate_safe_href(bad_href).is_err(),
+            "expected {bad_href:?} to be rejected"
+        );
+    }
+
+    for short in [&b""[..], &b"\x89PN"[..], &b"RIFF1234WEB"[..], &b"GIF87"[..]] {
+        assert_eq!(sniff_image_format(short), None);
+    }
+}

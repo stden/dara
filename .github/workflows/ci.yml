@@ -97,7 +97,7 @@ jobs:
           --fail-under-regions 100 --summary-only
 
   rust-bench:
-    name: Rust Benchmarks (compile check)
+    name: Rust Benchmarks (compile & smoke test)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -105,8 +105,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: rust-bench
-      - name: Compile benchmarks
-        run: cargo bench --workspace --no-run
+      - name: Compile and smoke-test all workspace benchmarks
+        run: cargo bench --workspace --benches -- --test
 
   python:
     name: Python SSOT (ruff, mypy, pytest 100% cov, drift check, bench)
@@ -138,22 +138,39 @@ jobs:
             --check
 
   node:
-    name: Node GEO & CSP Linter (100% cov, bdd, bench)
+    name: Node Packages (100% cov, bdd, bench)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
-      - name: Run Node tests and enforce 100% line, branch & function coverage
+      - name: Test dara-geo-lint with 100% line, branch & function coverage
         run: >
           node --test --experimental-test-coverage
           --test-coverage-lines=100 --test-coverage-branches=100
           --test-coverage-functions=100
           --test-coverage-include='packages/dara-geo-lint/{src,bin}/**/*.mjs'
           packages/dara-geo-lint/test/*.test.mjs
-      - name: Run Node microbenchmarks
-        run: node packages/dara-geo-lint/benchmarks/bench-geo-lint.mjs
+      - name: Test dara-i18n with 100% line, branch & function coverage
+        run: >
+          node --test --experimental-test-coverage
+          --test-coverage-lines=100 --test-coverage-branches=100
+          --test-coverage-functions=100
+          --test-coverage-include='packages/dara-i18n/src/**/*.mjs'
+          packages/dara-i18n/test/*.test.mjs
+      - name: Test dara-seo-schema with 100% line, branch & function coverage
+        run: >
+          node --test --experimental-test-coverage
+          --test-coverage-lines=100 --test-coverage-branches=100
+          --test-coverage-functions=100
+          --test-coverage-include='packages/dara-seo-schema/src/**/*.mjs'
+          packages/dara-seo-schema/test/*.test.mjs
+      - name: Run Node microbenchmarks across all packages
+        run: |
+          node packages/dara-geo-lint/benchmarks/bench-geo-lint.mjs
+          node packages/dara-i18n/benchmarks/bench-i18n.mjs
+          node packages/dara-seo-schema/benchmarks/bench-seo-schema.mjs
 
   lint:
     name: Repo Lints (yamllint, actionlint, shellcheck)

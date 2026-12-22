@@ -40,9 +40,14 @@ usvg = "0.51"
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+criterion.workspace = true
 cucumber = "0.23"
 futures = "0.3"
 tempfile = "3"
+
+[[bench]]
+name = "typ2docx_bench"
+harness = false
 
 [lints]
 workspace = true

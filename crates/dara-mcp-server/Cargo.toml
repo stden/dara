@@ -21,9 +21,14 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 http-body-util.workspace = true
 tokio.workspace = true
 tower.workspace = true
+
+[[bench]]
+name = "mcp_server_bench"
+harness = false
 
 [lints]
 workspace = true

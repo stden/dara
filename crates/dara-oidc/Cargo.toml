@@ -27,9 +27,14 @@ tokio.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 http-body-util.workspace = true
 tower.workspace = true
 wiremock.workspace = true
+
+[[bench]]
+name = "oidc_bench"
+harness = false
 
 [lints]
 workspace = true

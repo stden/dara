@@ -237,3 +237,26 @@ def test_lint_scanner_and_cli_script_loader_branches(
     with pytest.raises(SystemExit) as cli_exit:
         runpy.run_module("dara_ssot.cli", run_name="__main__")
     assert cli_exit.value.code == 0
+
+
+def test_large_registry_deterministic_emission_and_multi_currency_scan(tmp_path: Path) -> None:
+    reg = SsotRegistry("scale_check")
+    for idx in range(25):
+        reg.add_fact(f"label_{idx}", f"Üksus {idx}")
+        reg.add_money(
+            f"amount_{idx}", Decimal(f"{100 + idx}.25"), currency="EUR", label=f"Amount {idx}"
+        )
+        reg.add_metric(f"ratio_{idx}", Decimal(f"{idx}.5"), unit="%", label=f"Ratio {idx}")
+
+    first_json = emit_json(reg)
+    second_json = emit_json(reg)
+    assert first_json == second_json
+    parsed = json.loads(first_json)
+    assert len(parsed["money"]) == 25
+    assert parsed["facts"]["label_0"] == "Üksus 0"
+    assert emit_typst(reg) == emit_typst(reg)
+
+    doc = tmp_path / "mixed.typ"
+    doc.write_text("Price is €499 and USD 250.\n", encoding="utf-8")
+    findings = scan_hardcoded_currency([doc])
+    assert len(findings) >= 1

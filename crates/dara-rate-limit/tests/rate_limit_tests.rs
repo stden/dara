@@ -380,3 +380,37 @@ async fn axum_middleware_sets_rate_limit_headers_and_429_problem_details() {
         StatusCode::TOO_MANY_REQUESTS
     );
 }
+
+#[tokio::test]
+async fn gcra_limiter_enforces_exact_quota_and_memory_cap_under_concurrent_tasks() {
+    let cfg = RateLimitConfig::try_new(10, Duration::from_secs(60))
+        .unwrap()
+        .with_max_tracked_keys(16)
+        .unwrap();
+    let limiter = Arc::new(KeyedRateLimiter::new(cfg));
+    let now = Instant::now();
+
+    let mut handles = Vec::new();
+    for _ in 0..32 {
+        let lim = limiter.clone();
+        handles.push(tokio::spawn(async move {
+            matches!(
+                lim.check_at("shared-hot-key", now),
+                RateLimitDecision::Allowed { .. }
+            )
+        }));
+    }
+
+    let mut allowed = 0usize;
+    for handle in handles {
+        if handle.await.unwrap() {
+            allowed += 1;
+        }
+    }
+    assert_eq!(allowed, 10);
+
+    for idx in 0..40 {
+        let _ = limiter.check_at(&format!("distinct-key-{idx}"), now);
+    }
+    assert!(limiter.tracked_keys() <= 16);
+}

@@ -23,7 +23,12 @@ tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 wiremock.workspace = true
+
+[[bench]]
+name = "notify_bench"
+harness = false
 
 [lints]
 workspace = true

@@ -19,7 +19,7 @@ cargo llvm-cov --workspace --all-features --exclude dara-bdd \
 cargo test -p dara-mcp-oauth --all-features --test oauth_tests
 cargo test -p dara-bdd
 cargo test --workspace --all-features --doc
-cargo bench --workspace --no-run
+cargo bench --workspace --benches -- --test
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
 
 if command -v cargo-deny >/dev/null 2>&1; then
@@ -58,13 +58,19 @@ uv run --directory python/dara-ssot dara-ssot \
   --scan ../../typst/dara-dsl \
   --check
 
-echo "==> 3. Node GEO & CSP Linter (eslint, 100% coverage, bench)"
+echo "==> 3. Node packages (eslint, 100% coverage, bench)"
 if command -v eslint >/dev/null 2>&1; then
   eslint --config packages/dara-geo-lint/eslint.config.mjs \
     packages/dara-geo-lint/src \
     packages/dara-geo-lint/bin \
     packages/dara-geo-lint/test \
-    packages/dara-geo-lint/benchmarks
+    packages/dara-geo-lint/benchmarks \
+    packages/dara-i18n/src \
+    packages/dara-i18n/test \
+    packages/dara-i18n/benchmarks \
+    packages/dara-seo-schema/src \
+    packages/dara-seo-schema/test \
+    packages/dara-seo-schema/benchmarks
 fi
 node --test \
   --experimental-test-coverage \
@@ -81,6 +87,7 @@ node --test \
   --test-coverage-functions=100 \
   --test-coverage-include='packages/dara-seo-schema/src/**/*.mjs' \
   packages/dara-seo-schema/test/*.test.mjs
+node packages/dara-seo-schema/benchmarks/bench-seo-schema.mjs
 node --test \
   --experimental-test-coverage \
   --test-coverage-lines=100 \
@@ -88,6 +95,7 @@ node --test \
   --test-coverage-functions=100 \
   --test-coverage-include='packages/dara-i18n/src/**/*.mjs' \
   packages/dara-i18n/test/*.test.mjs
+node packages/dara-i18n/benchmarks/bench-i18n.mjs
 
 echo "==> 4. Workflow, shell, YAML, and Typst linters"
 if command -v shellcheck >/dev/null 2>&1; then
