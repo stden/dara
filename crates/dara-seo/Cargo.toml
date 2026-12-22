@@ -1,0 +1,28 @@
+[package]
+name = "dara-seo"
+description = "Pure, offline SEO/GEO parsing primitives: page facts, JSON-LD, RFC 9309 robots.txt, XML sitemaps, llms.txt, and a registry of documented crawlers"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["seo", "robots-txt", "sitemap", "json-ld", "llms-txt"]
+categories = ["parser-implementations", "web-programming"]
+
+[dependencies]
+html5gum.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "seo_bench"
+harness = false
+
+[lints]
+workspace = true

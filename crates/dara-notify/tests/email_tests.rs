@@ -1,100 +1,272 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
 
 use dara_notify::{
-    ChannelName, EmailAddress, Notification, Notifier, NotifyError, ResendApiKey, ResendConfig,
-    ResendNotifier, Severity,
+    ChannelName, EmailAddress, EmailBody, EmailMessage, EmailNotifier, EmailTransport, Mailbox,
+    Notification, Notifier, NotifyError, NotifyFuture, Severity,
 };
-use serde_json::Value;
-use wiremock::{
-    matchers::{header, method, path},
-    Mock, MockServer, ResponseTemplate,
-};
+
+fn mailbox(raw: &str) -> Mailbox {
+    raw.parse().unwrap()
+}
 
 #[test]
-fn resend_types_validate_inputs_and_redact_api_key() {
-    let key = ResendApiKey::try_new(" acme-notify-token-01 ").unwrap();
-    assert_eq!(key.as_str(), "acme-notify-token-01");
-    assert_eq!(format!("{key:?}"), "ResendApiKey([REDACTED])");
-    assert!(ResendApiKey::try_new("   ").is_err());
-    assert!(ResendApiKey::try_new("bad key").is_err());
+fn email_addresses_accept_dot_atoms_and_reject_malformed_input() {
+    let address = EmailAddress::try_new("  alice.o'neil+news@mail.example.com ").unwrap();
+    assert_eq!(address.as_str(), "alice.o'neil+news@mail.example.com");
+    assert_eq!(address.local_part(), "alice.o'neil+news");
+    assert_eq!(address.domain(), "mail.example.com");
+    assert_eq!(address.to_string(), "alice.o'neil+news@mail.example.com");
+    assert!(EmailAddress::try_new("bob@xn--caf-dma.example").is_ok());
 
-    let from = EmailAddress::try_new("alerts@example.test").unwrap();
-    assert_eq!(from.as_str(), "alerts@example.test");
-    assert_eq!(from.to_string(), "alerts@example.test");
-    assert!(EmailAddress::try_new("invalid").is_err());
-    assert!(EmailAddress::try_new("@example.test").is_err());
-    assert!(EmailAddress::try_new("bad @example.test").is_err());
+    let long_local = format!("{}@example.com", "a".repeat(65));
+    let long_label = format!("a@{}.example", "b".repeat(64));
+    let long_total = format!("a@{}.example", vec!["c".repeat(60); 5].join("."));
+    for bad in [
+        "",
+        "alice",
+        "alice@",
+        "@example.com",
+        "alice@@example.com",
+        "alice@example",
+        "alice@example.123",
+        "alice@-example.com",
+        "alice@example-.com",
+        "alice@exa_mple.com",
+        "alice@example..com",
+        ".alice@example.com",
+        "alice.@example.com",
+        "al..ice@example.com",
+        "al ice@example.com",
+        "al\"ice@example.com",
+        "alice@example.com\r\nBcc: bob@example.com",
+        "алиса@example.com",
+        long_local.as_str(),
+        long_label.as_str(),
+        long_total.as_str(),
+    ] {
+        assert!(
+            EmailAddress::try_new(bad).is_err(),
+            "{bad:?} must be rejected"
+        );
+    }
+}
 
-    let ch = ChannelName::try_new("email-ops").unwrap();
-    assert!(ResendConfig::try_new(ch.clone(), key.clone(), from.clone(), vec![]).is_err());
+#[test]
+fn mailboxes_parse_validate_and_format_display_names() {
+    let plain = mailbox("alice@example.com");
+    assert_eq!(plain.name(), None);
+    assert_eq!(plain.address().as_str(), "alice@example.com");
+    assert_eq!(plain.to_string(), "alice@example.com");
 
-    let cfg = ResendConfig::try_new(ch, key, from.clone(), vec![from])
-        .unwrap()
-        .with_timeout(Duration::from_secs(5));
-    assert_eq!(cfg.timeout, Duration::from_secs(5));
-    assert!(cfg.clone().with_api_base("not-a-url").is_err());
-    assert!(cfg.with_api_base("ftp://example.test").is_err());
+    let named = mailbox(" Acme Support <support@example.com> ");
+    assert_eq!(named.name(), Some("Acme Support"));
+    assert_eq!(named.to_string(), "Acme Support <support@example.com>");
+
+    let quoted = mailbox(r#""Acme, Inc. \"Ops\"" <ops@example.com>"#);
+    assert_eq!(quoted.name(), Some(r#"Acme, Inc. "Ops""#));
+    assert_eq!(
+        quoted.to_string(),
+        r#""Acme, Inc. \"Ops\"" <ops@example.com>"#
+    );
+
+    let empty_name = mailbox("<bob@example.com>");
+    assert_eq!(empty_name.name(), None);
+
+    let built = Mailbox::new(EmailAddress::try_new("bob@example.com").unwrap())
+        .with_name("  Bob  ")
+        .unwrap();
+    assert_eq!(built.name(), Some("Bob"));
+
+    let address = EmailAddress::try_new("bob@example.com").unwrap();
+    assert!(Mailbox::new(address.clone()).with_name("   ").is_err());
+    assert!(Mailbox::new(address).with_name("Bob\r\nBcc: x").is_err());
+    assert!("Bob <not-an-address>".parse::<Mailbox>().is_err());
+    assert!("not-an-address".parse::<Mailbox>().is_err());
+}
+
+#[test]
+fn email_messages_validate_headers_bodies_and_recipients() {
+    let from = mailbox("Acme <noreply@example.com>");
+    let to = vec![
+        mailbox("alice@example.com"),
+        mailbox("Bob <bob@example.org>"),
+    ];
+    let message = EmailMessage::try_new(
+        from.clone(),
+        to.clone(),
+        "  Welcome  ",
+        EmailBody::TextAndHtml {
+            text: "Hello".to_string(),
+            html: "<p>Hello</p>".to_string(),
+        },
+    )
+    .unwrap()
+    .with_reply_to(mailbox("help@example.com"));
+    assert_eq!(message.from(), &from);
+    assert_eq!(message.to(), to.as_slice());
+    assert_eq!(message.reply_to(), Some(&mailbox("help@example.com")));
+    assert_eq!(message.subject(), "Welcome");
+    assert_eq!(message.text(), Some("Hello"));
+    assert_eq!(message.html(), Some("<p>Hello</p>"));
+
+    let text_only = EmailBody::Text("plain".to_string());
+    assert_eq!((text_only.text(), text_only.html()), (Some("plain"), None));
+    let html_only = EmailBody::Html("<b>x</b>".to_string());
+    assert_eq!(
+        (html_only.text(), html_only.html()),
+        (None, Some("<b>x</b>"))
+    );
+
+    let build = |to: Vec<Mailbox>, subject: &str, body: EmailBody| {
+        EmailMessage::try_new(from.clone(), to, subject, body)
+    };
+    let text = || EmailBody::Text("body".to_string());
+    assert!(build(vec![], "Hi", text()).is_err());
+    assert!(build(vec![mailbox("a@example.com"); 51], "Hi", text()).is_err());
+    assert!(build(vec![mailbox("a@example.com"); 50], "Hi", text()).is_ok());
+    assert!(build(to.clone(), "   ", text()).is_err());
+    assert!(build(to.clone(), "Hi\r\nBcc: x@example.com", text()).is_err());
+    assert!(build(to.clone(), "Hi", EmailBody::Text(" \n ".to_string())).is_err());
+    assert!(build(to.clone(), "Hi", EmailBody::Html(String::new())).is_err());
+    assert!(build(
+        to,
+        "Hi",
+        EmailBody::TextAndHtml {
+            text: "ok".to_string(),
+            html: " ".to_string(),
+        }
+    )
+    .is_err());
+}
+
+#[derive(Default)]
+struct RecordingTransport {
+    sent: Mutex<Vec<EmailMessage>>,
+}
+
+impl EmailTransport for RecordingTransport {
+    fn send_email<'a>(
+        &'a self,
+        message: &'a EmailMessage,
+    ) -> NotifyFuture<'a, Result<(), NotifyError>> {
+        Box::pin(async move {
+            self.sent.lock().unwrap().push(message.clone());
+            Ok(())
+        })
+    }
+}
+
+struct FailingTransport;
+
+impl EmailTransport for FailingTransport {
+    fn send_email<'a>(
+        &'a self,
+        _message: &'a EmailMessage,
+    ) -> NotifyFuture<'a, Result<(), NotifyError>> {
+        Box::pin(async {
+            Err(NotifyError::Transport {
+                channel: "stub".to_string(),
+                message: "mailbox unavailable".to_string(),
+                retryable: false,
+            })
+        })
+    }
 }
 
 #[tokio::test]
-async fn resend_notifier_delivers_escaped_email_and_handles_errors() {
-    let server = MockServer::start().await;
-
-    Mock::given(method("POST"))
-        .and(path("/emails"))
-        .and(header("authorization", "Bearer acme-test-token"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"id":"em_1"}"#))
-        .expect(1)
-        .mount(&server)
-        .await;
-
-    let ch = ChannelName::try_new("resend").unwrap();
-    let cfg = ResendConfig::try_new(
-        ch.clone(),
-        ResendApiKey::try_new("acme-test-token").unwrap(),
-        EmailAddress::try_new("noreply@example.test").unwrap(),
-        vec![EmailAddress::try_new("ops@example.test").unwrap()],
+async fn email_notifier_renders_notifications_as_plain_text_mail() {
+    let channel = ChannelName::try_new("ops-email").unwrap();
+    let notifier = EmailNotifier::try_new(
+        channel.clone(),
+        RecordingTransport::default(),
+        mailbox("Acme Alerts <alerts@example.com>"),
+        vec![mailbox("oncall@example.com")],
     )
     .unwrap()
-    .with_api_base(&server.uri())
-    .unwrap();
+    .with_reply_to(mailbox("ops@example.com"));
+    assert_eq!(notifier.channel(), &channel);
 
-    let notifier = ResendNotifier::try_new(cfg.clone()).unwrap();
-    assert_eq!(notifier.channel(), &ch);
-
-    let msg = Notification::new("Deploy <prod>", "Line 1\nLine 2 & ok")
+    let alert = Notification::new("Disk\nalmost full", "Volume /data is at 91%.")
         .with_severity(Severity::Warning)
-        .with_meta("env", "prod<1>");
-    notifier.send(&msg).await.unwrap();
+        .with_meta("host", "api.example.test")
+        .with_meta("region", "eu-1");
+    notifier.send(&alert).await.unwrap();
+    notifier
+        .send(&Notification::new("Heartbeat", ""))
+        .await
+        .unwrap();
 
-    let reqs = server.received_requests().await.unwrap();
-    let body: Value = serde_json::from_slice(&reqs[0].body).unwrap();
-    assert_eq!(body["from"], "noreply@example.test");
-    assert_eq!(body["to"][0], "ops@example.test");
-    assert_eq!(body["subject"], "[warning] Deploy <prod>");
-    assert!(body["html"]
-        .as_str()
-        .unwrap()
-        .contains("Deploy &lt;prod&gt;"));
-    assert!(body["html"].as_str().unwrap().contains("prod&lt;1&gt;"));
+    let sent = notifier.transport().sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].subject(), "[warning] Disk almost full");
+    assert_eq!(
+        sent[0].text(),
+        Some("Volume /data is at 91%.\n\nhost: api.example.test\nregion: eu-1")
+    );
+    assert_eq!(sent[0].html(), None);
+    assert_eq!(sent[0].reply_to(), Some(&mailbox("ops@example.com")));
+    assert_eq!(sent[0].to(), &[mailbox("oncall@example.com")]);
+    // An empty body falls back to the subject line so the message stays valid.
+    assert_eq!(sent[1].text(), Some("[info] Heartbeat"));
 
-    let err_server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/emails"))
-        .respond_with(ResponseTemplate::new(429).set_body_string("rate limited"))
-        .mount(&err_server)
-        .await;
-    let err_cfg = cfg.clone().with_api_base(&err_server.uri()).unwrap();
-    let err_notifier = ResendNotifier::try_new(err_cfg).unwrap();
-    let plain_msg = Notification::new("Ping", "No metadata");
-    let err = err_notifier.send(&plain_msg).await.unwrap_err();
-    assert!(matches!(err, NotifyError::RemoteStatus { status: 429, .. }));
-    assert!(err.is_retryable());
+    let without_reply_to = EmailNotifier::try_new(
+        channel.clone(),
+        RecordingTransport::default(),
+        mailbox("alerts@example.com"),
+        vec![mailbox("oncall@example.com")],
+    )
+    .unwrap();
+    assert_eq!(
+        without_reply_to
+            .render(&Notification::new("A", "B"))
+            .reply_to(),
+        None
+    );
 
-    let unreachable_cfg = cfg.clone().with_api_base("http://127.0.0.1:1").unwrap();
-    let unreachable_notifier = ResendNotifier::try_new(unreachable_cfg).unwrap();
-    let transport_err = unreachable_notifier.send(&plain_msg).await.unwrap_err();
-    assert!(transport_err.is_retryable());
+    assert!(EmailNotifier::try_new(
+        channel.clone(),
+        RecordingTransport::default(),
+        mailbox("alerts@example.com"),
+        vec![],
+    )
+    .is_err());
+
+    let failing = EmailNotifier::try_new(
+        channel,
+        FailingTransport,
+        mailbox("alerts@example.com"),
+        vec![mailbox("oncall@example.com")],
+    )
+    .unwrap();
+    let err = failing
+        .send(&Notification::new("A", "B"))
+        .await
+        .unwrap_err();
+    assert!(!err.is_retryable());
+    assert_eq!(
+        err.to_string(),
+        "email transport 'stub' failed: mailbox unavailable"
+    );
+    let retryable = NotifyError::Transport {
+        channel: "stub".to_string(),
+        message: "try later".to_string(),
+        retryable: true,
+    };
+    assert!(retryable.is_retryable());
+}
+
+#[test]
+fn email_notifier_is_usable_as_a_shared_notifier() {
+    let notifier: Arc<dyn Notifier> = Arc::new(
+        EmailNotifier::try_new(
+            ChannelName::try_new("email").unwrap(),
+            RecordingTransport::default(),
+            mailbox("alerts@example.com"),
+            vec![mailbox("oncall@example.com")],
+        )
+        .unwrap(),
+    );
+    assert_eq!(notifier.channel().as_str(), "email");
 }

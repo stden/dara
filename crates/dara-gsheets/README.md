@@ -2,7 +2,7 @@
 
 Typed async client for the Google Sheets v4 REST API:
 
-- **Authentication**: Google Service Account JWT assertion exchange (`urn:ietf:params:oauth:grant-type:jwt-bearer`) with automatic token caching, or pre-issued `AccessToken`
+- **Authentication**: Google Service Account JWT assertion exchange (`urn:ietf:params:oauth:grant-type:jwt-bearer`) with automatic token caching, or pre-issued `AccessToken`; provided by [`dara-google-auth`](../dara-google-auth), whose types `dara_gsheets::auth` re-exports
 - **Values API**: `get_values`, `batch_get_values`, `update_values`, `append_values`, `batch_update_values`, and `clear_values`
 - **Spreadsheet API**: `get_spreadsheet` metadata and structural `batch_update` requests
 

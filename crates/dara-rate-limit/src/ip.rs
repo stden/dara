@@ -8,6 +8,8 @@ use std::{
 use http::HeaderMap;
 use serde::{Deserialize, Serialize};
 
+use crate::network::IpNetwork;
+
 /// Normalized client IP address (`::ffff:a.b.c.d` unwrapped to IPv4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -52,6 +54,10 @@ impl fmt::Display for ClientIp {
 }
 
 /// Strategy determining when forwarded client-IP headers (`X-Real-IP`, `X-Forwarded-For`) are trusted.
+///
+/// The same rule identifies proxy hops inside `X-Forwarded-For`: the chain is read from the
+/// newest entry backwards, trusted hops are skipped, and the first untrusted entry is the client.
+/// When every hop is trusted, the oldest (leftmost) entry is the client.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ProxyTrust {
     /// Never trust forwarded headers; rely solely on peer `SocketAddr`.
@@ -66,7 +72,10 @@ pub enum ProxyTrust {
     /// Trust `X-Real-IP` / `X-Forwarded-For` even when `ConnectInfo<SocketAddr>` is absent.
     ///
     /// Use only behind a reverse proxy when `ConnectInfo` is not wired into the Axum service.
+    /// No individual `X-Forwarded-For` hop is trusted, so its newest entry is the client.
     ForwardedHeadersOnly,
+    /// Trust forwarded headers when the normalized TCP peer lies inside one of these CIDR blocks.
+    Networks(Vec<IpNetwork>),
 }
 
 impl ProxyTrust {
@@ -82,7 +91,13 @@ impl ProxyTrust {
                 .iter()
                 .any(|allowed| normalize_ip(*allowed) == normalized),
             Self::ForwardedHeadersOnly => true,
+            Self::Networks(networks) => networks.iter().any(|net| net.contains(normalized)),
         }
+    }
+
+    /// Check whether `ip`, found inside `X-Forwarded-For`, is a proxy hop to skip.
+    fn is_trusted_hop(&self, ip: IpAddr) -> bool {
+        !matches!(self, Self::ForwardedHeadersOnly) && self.is_trusted_peer(ip)
     }
 }
 
@@ -117,44 +132,151 @@ fn is_private_or_loopback(ip: IpAddr) -> bool {
     }
 }
 
-fn parse_forwarded_ip(headers: &HeaderMap) -> Option<ClientIp> {
-    if let Some(ip) = headers
-        .get("x-real-ip")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<IpAddr>().ok())
-    {
-        return Some(ClientIp::new(ip));
+/// Forwarded client-IP header consulted by a [`ClientIpPolicy`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ForwardedHeader {
+    /// `X-Real-IP`: one address set by the reverse proxy.
+    XRealIp,
+    /// `CF-Connecting-IP`: one address set by the Cloudflare edge. Trust it only when every
+    /// trusted peer is a Cloudflare range or a proxy that overwrites the header.
+    CfConnectingIp,
+    /// `X-Forwarded-For`: comma-separated hop chain, newest entry last.
+    XForwardedFor,
+}
+
+impl ForwardedHeader {
+    /// Lowercase HTTP header name.
+    #[must_use]
+    pub const fn header_name(self) -> &'static str {
+        match self {
+            Self::XRealIp => "x-real-ip",
+            Self::CfConnectingIp => "cf-connecting-ip",
+            Self::XForwardedFor => "x-forwarded-for",
+        }
     }
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.rsplit(',').next())
-        .and_then(|entry| entry.trim().parse::<IpAddr>().ok())
-        .map(ClientIp::new)
+
+    fn client_ip(self, headers: &HeaderMap, trust: &ProxyTrust) -> Option<IpAddr> {
+        match self {
+            Self::XRealIp | Self::CfConnectingIp => single_ip(headers, self.header_name()),
+            Self::XForwardedFor => forwarded_for_client(headers, trust),
+        }
+    }
+}
+
+/// Headers consulted by [`extract_client_ip`] and by [`ClientIpPolicy::new`].
+const DEFAULT_HEADERS: [ForwardedHeader; 2] =
+    [ForwardedHeader::XRealIp, ForwardedHeader::XForwardedFor];
+
+/// Proxy trust plus the ordered forwarded headers used to find the client address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientIpPolicy {
+    trust: ProxyTrust,
+    headers: Vec<ForwardedHeader>,
+}
+
+impl ClientIpPolicy {
+    /// Policy reading `X-Real-IP`, then `X-Forwarded-For`, from peers that `trust` accepts.
+    #[must_use]
+    pub fn new(trust: ProxyTrust) -> Self {
+        Self {
+            trust,
+            headers: DEFAULT_HEADERS.to_vec(),
+        }
+    }
+
+    /// Replace the forwarded headers, consulted in the given order; an empty list uses the peer only.
+    #[must_use]
+    pub fn with_headers(mut self, headers: impl IntoIterator<Item = ForwardedHeader>) -> Self {
+        self.headers = headers.into_iter().collect();
+        self
+    }
+
+    /// Borrow the proxy trust rule.
+    #[must_use]
+    pub const fn trust(&self) -> &ProxyTrust {
+        &self.trust
+    }
+
+    /// Borrow the forwarded headers in lookup order.
+    #[must_use]
+    pub fn headers(&self) -> &[ForwardedHeader] {
+        &self.headers
+    }
+
+    /// Extract the normalized [`ClientIp`] from an optional TCP peer and the request headers.
+    #[must_use]
+    pub fn extract(&self, peer: Option<SocketAddr>, headers: &HeaderMap) -> Option<ClientIp> {
+        resolve_client_ip(peer, headers, &self.trust, &self.headers)
+    }
+}
+
+impl From<ProxyTrust> for ClientIpPolicy {
+    fn from(trust: ProxyTrust) -> Self {
+        Self::new(trust)
+    }
+}
+
+/// Parse a header that must carry exactly one address; repeated field lines are ambiguous.
+fn single_ip(headers: &HeaderMap, name: &str) -> Option<IpAddr> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    value.to_str().ok()?.trim().parse().ok()
+}
+
+/// Walk `X-Forwarded-For` from the newest entry, skipping trusted proxy hops.
+///
+/// Repeated field lines form one list in field order. An unparseable entry reached before the
+/// client stops the walk, because nothing older than it can be trusted.
+fn forwarded_for_client(headers: &HeaderMap, trust: &ProxyTrust) -> Option<IpAddr> {
+    let lines = headers
+        .get_all(ForwardedHeader::XForwardedFor.header_name())
+        .iter()
+        .rev();
+    let mut client = None;
+    for entry in lines.flat_map(|line| line.to_str().unwrap_or_default().rsplit(',')) {
+        let hop = normalize_ip(entry.trim().parse::<IpAddr>().ok()?);
+        client = Some(hop);
+        if !trust.is_trusted_hop(hop) {
+            break;
+        }
+    }
+    client
+}
+
+fn resolve_client_ip(
+    peer: Option<SocketAddr>,
+    headers: &HeaderMap,
+    trust: &ProxyTrust,
+    order: &[ForwardedHeader],
+) -> Option<ClientIp> {
+    let forwarded = || {
+        order
+            .iter()
+            .find_map(|header| header.client_ip(headers, trust))
+            .map(ClientIp::new)
+    };
+    match peer {
+        Some(addr) if trust.is_trusted_peer(addr.ip()) => {
+            forwarded().or(Some(ClientIp::new(addr.ip())))
+        }
+        Some(addr) => Some(ClientIp::new(addr.ip())),
+        None if matches!(trust, ProxyTrust::ForwardedHeadersOnly) => forwarded(),
+        None => None,
+    }
 }
 
 /// Extract the normalized [`ClientIp`] from optional TCP peer `SocketAddr` and HTTP headers.
+///
+/// Reads `X-Real-IP`, then `X-Forwarded-For`; use [`ClientIpPolicy`] to choose other headers.
 #[must_use]
 pub fn extract_client_ip(
     peer: Option<SocketAddr>,
     headers: &HeaderMap,
     trust: &ProxyTrust,
 ) -> Option<ClientIp> {
-    match peer {
-        Some(addr) => {
-            if trust.is_trusted_peer(addr.ip()) {
-                if let Some(forwarded) = parse_forwarded_ip(headers) {
-                    return Some(forwarded);
-                }
-            }
-            Some(ClientIp::new(addr.ip()))
-        }
-        None => {
-            if matches!(trust, ProxyTrust::ForwardedHeadersOnly) {
-                parse_forwarded_ip(headers)
-            } else {
-                None
-            }
-        }
-    }
+    resolve_client_ip(peer, headers, trust, &DEFAULT_HEADERS)
 }

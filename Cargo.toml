@@ -2,7 +2,9 @@
 resolver = "2"
 members = [
     "crates/dara-config",
+    "crates/dara-crypto",
     "crates/dara-http-client",
+    "crates/dara-google-auth",
     "crates/dara-service",
     "crates/dara-mcp-oauth",
     "crates/dara-mcp-server",
@@ -12,6 +14,7 @@ members = [
     "crates/dara-rag",
     "crates/dara-linear",
     "crates/dara-gsheets",
+    "crates/dara-gsc",
     "crates/dara-rules-dsl",
     "crates/dara-bdd",
     "crates/dara-typ2docx",
@@ -19,6 +22,7 @@ members = [
     "crates/dara-sanitize",
     "crates/dara-llm",
     "crates/dara-seo-audit",
+    "crates/dara-seo",
 ]
 
 [workspace.package]
@@ -38,9 +42,11 @@ cucumber = "0.23"
 dotenvy = "0.15"
 getrandom = "0.4"
 hex = "0.4"
+html5gum = "0.9"
 http = "1"
 http-body-util = "0.1"
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs", "use_pem"] }
+lettre = { version = "0.11", default-features = false, features = ["aws-lc-rs", "builder", "hostname", "rustls-platform-verifier", "smtp-transport", "tokio1-rustls"] }
 reqwest = { version = "0.13", default-features = false, features = ["form", "json", "query", "rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

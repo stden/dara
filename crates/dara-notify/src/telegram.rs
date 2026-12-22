@@ -7,7 +7,8 @@ use serde_json::json;
 use url::Url;
 
 use crate::message::{
-    escape_html, split_chunks, ChannelName, Notification, Notifier, NotifyError, NotifyFuture,
+    escape_html, parse_api_url, split_chunks, ChannelName, Notification, Notifier, NotifyError,
+    NotifyFuture,
 };
 
 const DEFAULT_MAX_MESSAGE_CHARS: usize = 4096;
@@ -237,8 +238,4 @@ impl Notifier for TelegramNotifier {
             Ok(())
         })
     }
-}
-
-fn parse_api_url(raw: &str) -> Result<Url, NotifyError> {
-    Url::parse(raw).map_err(|e| NotifyError::InvalidConfig(format!("invalid api_base URL: {e}")))
 }

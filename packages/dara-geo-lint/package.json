@@ -1,7 +1,7 @@
 {
   "name": "dara-geo-lint",
   "version": "0.1.0",
-  "description": "Zero-dependency Node 22+ ESM generator and linter for llms.txt (GEO), sitemap.xml, robots.txt, .well-known/mcp.json, strict CSP HTML, and static asset performance budgets",
+  "description": "Zero-dependency Node 22+ ESM generator and linter for llms.txt (GEO), sitemap.xml with hreflang alternates, robots.txt, .well-known/mcp.json, strict CSP HTML, static asset performance budgets, plus script-safe JSON-LD and schema.org builders",
   "author": "stden <super.denis@gmail.com>",
   "license": "MIT OR Apache-2.0",
   "type": "module",

@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, fmt, future::Future, pin::Pin};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use url::Url;
 
 /// Boxed future alias returned by [`Notifier::send`].
 pub type NotifyFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -126,15 +127,24 @@ pub enum NotifyError {
     Serialize(#[from] serde_json::Error),
     #[error("notification background task failed: {0}")]
     TaskPanicked(String),
+    /// A non-HTTP transport such as SMTP failed; `retryable` reflects the transport's verdict.
+    #[error("email transport '{channel}' failed: {message}")]
+    Transport {
+        channel: String,
+        message: String,
+        retryable: bool,
+    },
 }
 
 impl NotifyError {
-    /// Return `true` when the failure is transient (`reqwest` transport, `429`, or `5xx`).
+    /// Return `true` when the failure is transient (`reqwest` transport, `429`, `5xx`, or a
+    /// retryable [`NotifyError::Transport`] failure).
     #[must_use]
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Http(_) => true,
             Self::RemoteStatus { status, .. } => *status == 429 || *status >= 500,
+            Self::Transport { retryable, .. } => *retryable,
             Self::InvalidConfig(_) | Self::Serialize(_) | Self::TaskPanicked(_) => false,
         }
     }
@@ -154,6 +164,11 @@ pub trait Notifier: Send + Sync {
 
     /// Deliver `msg` to this channel.
     fn send<'a>(&'a self, msg: &'a Notification) -> NotifyFuture<'a, Result<(), NotifyError>>;
+}
+
+/// Parse an HTTP API base URL (shared by the HTTP-based channels).
+pub(crate) fn parse_api_url(raw: &str) -> Result<Url, NotifyError> {
+    Url::parse(raw).map_err(|e| NotifyError::InvalidConfig(format!("invalid api_base URL: {e}")))
 }
 
 /// Escape `&`, `<`, and `>` for Telegram HTML parse mode.

@@ -3,11 +3,9 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::http::{header, HeaderMap, HeaderValue};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use dara_crypto::DEFAULT_TOKEN_BYTES;
 use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 
 use crate::config::{OidcConfig, OidcError, OidcUser, SessionSecret, TokenKind};
 
@@ -30,25 +28,15 @@ where
     F: FnOnce(&mut [u8]) -> Result<(), E>,
     E: std::fmt::Display,
 {
-    let mut bytes = [0u8; 32];
-    fill(&mut bytes)
-        .map(|()| URL_SAFE_NO_PAD.encode(bytes))
+    dara_crypto::random_token_with(DEFAULT_TOKEN_BYTES, fill)
         .map_err(|e| OidcError::Rng(e.to_string()))
 }
 
-/// Compute RFC 7636 `S256` challenge from `verifier`.
-#[must_use]
-pub fn pkce_s256_challenge(verifier: &str) -> String {
-    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
-}
+/// Compute RFC 7636 `S256` challenge from `verifier` (re-exported from [`dara_crypto::pkce`]).
+pub use dara_crypto::pkce::s256_challenge as pkce_s256_challenge;
 
-/// Constant-time string comparison via SHA-256 + [`subtle::ConstantTimeEq`].
-#[must_use]
-pub fn ct_eq(left: &str, right: &str) -> bool {
-    let lh = Sha256::digest(left.as_bytes());
-    let rh = Sha256::digest(right.as_bytes());
-    bool::from(lh.ct_eq(&rh))
-}
+/// Constant-time string comparison (re-exported from [`dara_crypto::ct_eq_str`]).
+pub use dara_crypto::ct_eq_str as ct_eq;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct AttemptClaims {

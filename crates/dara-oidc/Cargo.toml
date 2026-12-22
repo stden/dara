@@ -13,20 +13,19 @@ categories = ["authentication", "web-programming::http-server"]
 
 [dependencies]
 axum.workspace = true
-base64.workspace = true
+dara-crypto = { path = "../dara-crypto", version = "0.1.0" }
 getrandom.workspace = true
 http.workspace = true
 jsonwebtoken.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
-subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 criterion.workspace = true
 http-body-util.workspace = true
 tower.workspace = true

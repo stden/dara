@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
 //! Shared outbound HTTP client configuration, retry policy, bounded response reader,
-//! SSRF-safe URL/IP validation, and request-correlation header propagation helpers.
+//! SSRF-safe URL/IP validation (`ssrf`), SSRF-safe fetching of user-supplied URLs ([`safe`]),
+//! and request-correlation header propagation helpers.
 
+mod body;
+pub mod safe;
 pub mod ssrf;
 
 pub use ssrf::{
@@ -11,12 +14,13 @@ pub use ssrf::{
 
 use std::time::Duration;
 
-use bytes::Bytes;
 use http::{
     header::{HeaderMap, HeaderName, HeaderValue, RETRY_AFTER},
     StatusCode,
 };
 use thiserror::Error;
+
+pub use body::read_bounded_bytes;
 
 /// Canonical correlation header name (`x-request-id`).
 pub const REQUEST_ID_HEADER: &str = "x-request-id";
@@ -26,7 +30,7 @@ pub const TRACEPARENT_HEADER: &str = "traceparent";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-const DEFAULT_USER_AGENT: &str = "dara-http-client/0.1";
+pub(crate) const DEFAULT_USER_AGENT: &str = "dara-http-client/0.1";
 
 /// Errors returned by outbound HTTP helpers.
 #[derive(Debug, Error)]
@@ -236,34 +240,6 @@ async fn send_with_retry_dyn(
         }
         return Ok(resp);
     }
-}
-
-/// Stream an HTTP response body while enforcing an upper bound of `max_bytes`.
-pub async fn read_bounded_bytes(
-    mut resp: reqwest::Response,
-    max_bytes: usize,
-) -> Result<Bytes, HttpClientError> {
-    if let Some(content_len) = resp.content_length() {
-        let actual = usize::try_from(content_len).unwrap_or(usize::MAX);
-        if actual > max_bytes {
-            return Err(HttpClientError::ResponseTooLarge {
-                limit_bytes: max_bytes,
-                actual_bytes: actual,
-            });
-        }
-    }
-    let mut buf = Vec::new();
-    while let Some(chunk) = resp.chunk().await? {
-        let next_len = buf.len().saturating_add(chunk.len());
-        if next_len > max_bytes {
-            return Err(HttpClientError::ResponseTooLarge {
-                limit_bytes: max_bytes,
-                actual_bytes: next_len,
-            });
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    Ok(Bytes::from(buf))
 }
 
 fn validate_non_empty_header(raw: &str) -> Result<HeaderValue, HttpClientError> {

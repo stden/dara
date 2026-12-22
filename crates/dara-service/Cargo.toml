@@ -14,11 +14,10 @@ categories = ["web-programming::http-server", "authentication"]
 [dependencies]
 axum.workspace = true
 dara-config = { path = "../dara-config", version = "0.1.0" }
+dara-crypto = { path = "../dara-crypto", version = "0.1.0" }
 http.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
-subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tower-http.workspace = true

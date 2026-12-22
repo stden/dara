@@ -1,6 +1,24 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, relative } from 'node:path';
 
+import { isHreflangLocale, X_DEFAULT } from './hreflang.mjs';
+import { isValidHttpUrl } from './validate.mjs';
+
+export { buildAlternates } from './hreflang.mjs';
+export {
+  breadcrumbList,
+  faqPage,
+  jsonLdGraph,
+  localBusiness,
+  organization,
+  renderJsonLdScript,
+  serializeJsonLd,
+  webSite,
+} from './json-ld.mjs';
+
+const SITEMAP_NAMESPACE = 'http://www.sitemaps.org/schemas/sitemap/0.9';
+const XHTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
+
 export const DiscoveryFile = Object.freeze({
   LLMS_TXT: 'llms.txt',
   SITEMAP_XML: 'sitemap.xml',
@@ -29,15 +47,6 @@ function escapeXml(value) {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&apos;');
-}
-
-function isValidHttpUrl(raw) {
-  try {
-    const parsed = new URL(raw);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -100,19 +109,65 @@ export function validateLlmsTxt(content) {
 }
 
 /**
- * Generate a standard `sitemap.xml` document.
+ * Format a sitemap `<lastmod>`: a `Date` becomes a W3C datetime in UTC with
+ * second precision; any other value is emitted as given.
+ * @param {string | Date} value
+ * @returns {string}
+ */
+function formatLastmod(value) {
+  if (!(value instanceof Date)) {
+    return value;
+  }
+  if (Number.isNaN(value.getTime())) {
+    throw new Error('Invalid sitemap lastmod Date');
+  }
+  return value.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+/**
+ * @param {import('./hreflang.mjs').Alternate} alternate
+ * @returns {string}
+ */
+function sitemapAlternateLink({ hreflang, href }) {
+  if (hreflang !== X_DEFAULT && !isHreflangLocale(hreflang)) {
+    throw new Error(`Invalid sitemap alternate hreflang: ${hreflang}`);
+  }
+  if (!isValidHttpUrl(href)) {
+    throw new Error(`Invalid sitemap alternate href: ${href}`);
+  }
+  return `    <xhtml:link rel="alternate" hreflang="${escapeXml(hreflang)}" href="${escapeXml(href)}"/>`;
+}
+
+/**
+ * @typedef {object} SitemapEntry
+ * @property {string} [path] Path joined to `baseUrl` when `url` is absent.
+ * @property {string} [url] Absolute http(s) URL; takes precedence over `path`.
+ * @property {string | Date} [lastmod] Real last-modified time of the page content.
+ * @property {import('./hreflang.mjs').Alternate[]} [alternates] Emitted as
+ *   `<xhtml:link rel="alternate">`, e.g. the result of `buildAlternates`.
+ */
+
+/**
+ * Generate a standard `sitemap.xml` document. Entries may be path strings or
+ * `SitemapEntry` objects; the `xhtml` namespace is declared only when some
+ * entry has alternates.
+ * @param {string} baseUrl
+ * @param {Array<string | SitemapEntry>} [entries]
+ * @returns {string}
  */
 export function generateSitemapXml(baseUrl, entries = []) {
   if (!isValidHttpUrl(baseUrl)) {
     throw new Error(`Invalid baseUrl: ${baseUrl}`);
   }
   const root = baseUrl.replace(/\/+$/, '');
+  const items = Array.from(entries, (entry) => (typeof entry === 'string' ? { path: entry } : entry));
+  const hasAlternates = items.some((item) => Boolean(item.alternates?.length));
+  const xhtmlNamespace = hasAlternates ? ` xmlns:xhtml="${XHTML_NAMESPACE}"` : '';
   const lines = [
     '<?xml version="1.0" encoding="UTF-8"?>',
-    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    `<urlset xmlns="${SITEMAP_NAMESPACE}"${xhtmlNamespace}>`,
   ];
-  for (const entry of entries) {
-    const item = typeof entry === 'string' ? { path: entry } : entry;
+  for (const item of items) {
     const loc = item.url
       ? item.url
       : `${root}${item.path.startsWith('/') ? item.path : `/${item.path}`}`;
@@ -122,7 +177,10 @@ export function generateSitemapXml(baseUrl, entries = []) {
     lines.push('  <url>');
     lines.push(`    <loc>${escapeXml(loc)}</loc>`);
     if (item.lastmod) {
-      lines.push(`    <lastmod>${escapeXml(item.lastmod)}</lastmod>`);
+      lines.push(`    <lastmod>${escapeXml(formatLastmod(item.lastmod))}</lastmod>`);
+    }
+    for (const alternate of item.alternates ?? []) {
+      lines.push(sitemapAlternateLink(alternate));
     }
     lines.push('  </url>');
   }
@@ -136,7 +194,7 @@ export function generateSitemapXml(baseUrl, entries = []) {
 export function validateSitemapXml(xml) {
   const errors = [];
   const text = String(xml ?? '');
-  if (!text.includes('http://www.sitemaps.org/schemas/sitemap/0.9')) {
+  if (!text.includes(SITEMAP_NAMESPACE)) {
     errors.push('sitemap.xml is missing the standard sitemaps.org 0.9 XML namespace');
   }
   const locs = [...text.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1].trim());

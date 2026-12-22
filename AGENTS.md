@@ -10,11 +10,16 @@ Do not create competing root instruction files (`CLAUDE.md`, `GEMINI.md`, `CODEX
 
 `dara` is a modular, public open-source polyglot toolkit providing focused building blocks for production web services, Model Context Protocol (MCP) servers, AI retrieval pipelines, deterministic rule engines, Single Source of Truth (SSOT) financial/metric documents, and static web compliance:
 
-- **Rust / Axum services**: typed environment configuration, HTTP server bootstrap, health/readiness probes, RFC 9457 `ProblemDetails`, constant-time Bearer authentication, OIDC login flows, and Remote MCP OAuth 2.1 with PKCE `S256` and write-tool guards.
+<<<<<<< ours
+- **Rust / Axum services**: typed environment configuration, HTTP server bootstrap, health/readiness probes, RFC 9457 `ProblemDetails`, constant-time Bearer authentication, OIDC login flows, Remote MCP OAuth 2.1 with PKCE `S256` and write-tool guards, shared security primitives (constant-time comparison, hashed opaque tokens, PKCE), and SSRF-safe fetching of user-supplied URLs.
 - **AI & external integrations**: structural Markdown chunking, OpenAI/Ollama embeddings, idempotent Qdrant indexing, Linear GraphQL client, and Google Sheets v4 client.
+=======
+- **Rust / Axum services**: typed environment configuration, HTTP server bootstrap, health/readiness probes, RFC 9457 `ProblemDetails`, constant-time Bearer authentication, OIDC login flows, and Remote MCP OAuth 2.1 with PKCE `S256` and write-tool guards.
+- **AI & external integrations**: structural Markdown chunking, OpenAI/Ollama embeddings, idempotent Qdrant indexing, Linear GraphQL client, Google Sheets v4 and Search Console clients, and a shared Google service-account OAuth 2.0 flow.
+>>>>>>> theirs
 - **Deterministic Rules DSL**: pure JSON expression/table engine compiling to Rust, JavaScript (ESM), and Kotlin with embedded test-suite verification.
 - **Decimal SSOT & Typst publishing**: `Decimal`-only Python SSOT registry emitting JSON, Typst variables, and pure SVG charts alongside reusable Typst layout components.
-- **Web GEO / SEO / CSP & budget linting**: Node 22+ ESM generator and validator for `llms.txt`, `sitemap.xml`, `robots.txt`, `.well-known/mcp.json`, strict CSP HTML checks, and asset size budgets.
+- **Web GEO / SEO / CSP & budget linting**: Node 22+ ESM generator and validator for `llms.txt`, `sitemap.xml` (with hreflang alternates), `robots.txt`, `.well-known/mcp.json`, strict CSP HTML checks, and asset size budgets, plus script-safe JSON-LD serialization, schema.org builders, and hreflang alternates.
 
 ---
 
@@ -23,32 +28,36 @@ Do not create competing root instruction files (`CLAUDE.md`, `GEMINI.md`, `CODEX
 | Package | Language | Purpose | Allowed Internal Dependencies |
 | :--- | :--- | :--- | :--- |
 | `crates/dara-config` | Rust | Typed environment variable parsing, port/bind validation (`HttpServerConfig`), `.env` loader | None (foundation crate) |
-| `crates/dara-http-client` | Rust | Shared outbound `HttpClientConfig`, `RetryPolicy`, `Retry-After` parser, bounded response reader, SSRF URL/IP guard, and correlation header helpers | None (foundation crate) |
-| `crates/dara-service` | Rust | Axum HTTP bootstrap, graceful shutdown, `/health`, `/live`, `/readyz`, RFC 9457 `ProblemDetails`, panic handler, request logging, `BearerAuth` | `dara-config` |
-| `crates/dara-mcp-oauth` | Rust | Remote MCP OAuth 2.1 + PKCE `S256` + DCR + `.well-known` + `OAuthStore` (`InMemoryOAuthStore`, optional `sqlx-postgres`) + `WriteGuard` | None (or `dara-config` only) |
+| `crates/dara-crypto` | Rust | Constant-time `ct_eq`, base64url `random_token`, `OpaqueToken` + SHA-256 `TokenHash`, RFC 7636 `pkce`, `escape_html` | None (foundation crate) |
+| `crates/dara-http-client` | Rust | Shared outbound `HttpClientConfig`, `RetryPolicy`, `Retry-After` parser, bounded response reader, correlation header helpers, SSRF URL/IP guard (`ssrf`), and SSRF-safe `safe::fetch` (public-address policy, pinned DNS, re-validated redirects) | None (foundation crate) |
+| `crates/dara-google-auth` | Rust | Google service-account OAuth 2.0 JWT bearer flow: key parsing, scoped assertions, token exchange, and cached early-refresh `TokenProvider` | None (foundation crate) |
+| `crates/dara-service` | Rust | Axum HTTP bootstrap, graceful shutdown, `/health`, `/live`, `/readyz`, RFC 9457 `ProblemDetails`, panic handler, request logging, `BearerAuth` | `dara-config`, `dara-crypto` |
+| `crates/dara-mcp-oauth` | Rust | Remote MCP OAuth 2.1 + PKCE `S256` + DCR + `.well-known` + `OAuthStore` (`InMemoryOAuthStore`, optional `sqlx-postgres`) + `WriteGuard` | `dara-crypto` (and optionally `dara-config`) |
 | `crates/dara-mcp-server` | Rust | Stateless Streamable HTTP MCP JSON-RPC 2.0 server (`initialize`, `tools/*`, `resources/*`, `prompts/*`, batch, `/.well-known/mcp.json`) | None (composable with `dara-mcp-oauth`) |
 | `crates/dara-rate-limit` | Rust | Bounded-memory GCRA `KeyedRateLimiter` / `IpRateLimiter`, trusted-proxy IP extraction, and Axum `429` middleware | None |
 | `crates/dara-notify` | Rust | Async `Notifier` trait, Telegram Bot API, HMAC-SHA256 webhooks, Resend email API, `InMemoryNotifier`, and bounded `FanoutDispatcher` | None |
-| `crates/dara-oidc` | Rust | OIDC / OAuth2 login flow for Axum (Google preset + custom endpoints), state cookies, signed sessions, `CurrentUser` / `OptionalUser` | None (or `dara-config` only) |
+| `crates/dara-oidc` | Rust | OIDC / OAuth2 login flow for Axum (Google preset + custom endpoints), state cookies, signed sessions, `CurrentUser` / `OptionalUser` | `dara-crypto` (and optionally `dara-config`) |
 | `crates/dara-rag` | Rust | Markdown/text chunker, `Embedder` trait (OpenAI & Ollama), deterministic UUID v5 point IDs, idempotent Qdrant indexing & search | None |
 | `crates/dara-linear` | Rust | Typed async client for the Linear GraphQL API | None |
-| `crates/dara-gsheets` | Rust | Typed async client for the Google Sheets v4 API (service-account JWT, read, `batchUpdate`) | None |
+| `crates/dara-gsheets` | Rust | Typed async client for the Google Sheets v4 API (read, `batchUpdate`; service-account auth from `dara-google-auth`) | `dara-google-auth` |
+| `crates/dara-gsc` | Rust | Typed async client for the Google Search Console API (Search Analytics with pagination, URL Inspection, sitemaps, sites) | `dara-google-auth` |
 | `crates/dara-rules-dsl` | Rust | Deterministic JSON rules/formula DSL evaluator, test validator, and Rust / JS (ESM) / Kotlin code generator | None |
 | `crates/dara-typ2docx` | Rust | Typst-to-DOCX compiler with editable OMML equations, tables, and figures | None |
 | `crates/dara-auth-jwt` | Rust | HS256 JWT access/refresh tokens, Axum Bearer extractors, and Telegram Login Widget HMAC-SHA256 verification | None |
 | `crates/dara-sanitize` | Rust | HTML escaping, script-safe JSON-LD serialization, strict URL/`href` validation, SQL `LIKE` escaping, and image magic-byte sniffing | None |
 | `crates/dara-llm` | Rust | Unified async chat client for Ollama and OpenAI-compatible APIs with token usage tracking and fallback routing | None |
 | `crates/dara-seo-audit` | Rust | Deterministic parsers and auditors for `robots.txt` (AI crawlers), `sitemap.xml`, `llms.txt`, and HTML SEO metadata | None |
+| `crates/dara-seo` | Rust | Offline SEO/GEO parsing: page facts (meta, canonical, `hreflang`, headings, links, images, JSON-LD, Open Graph), RFC 9309 `robots.txt`, XML sitemaps, `llms.txt`, and a documented crawler registry | None |
 | `crates/dara-bdd` | Rust | Cross-crate Cucumber BDD suite (features + integration steps; `publish = false`) | Workspace crates (`dev-dependencies`) |
 | `python/dara-ssot` | Python 3.11+ | `Decimal`-strict SSOT registry emitting `ssot.json`, `ssot.typ`, dependency-free SVG charts, and `--check` drift/currency linter | Standalone (`stdlib` + `uv` dev tools) |
 | `typst/dara-dsl` | Typst | Reusable Typst document macros (cards, tables, callouts) and synthetic `Acme Corp` showcase | Consumes `ssot.typ` format |
-| `packages/dara-geo-lint` | Node 22+ ESM | Generator and linter for `llms.txt`, `sitemap.xml`, `robots.txt`, `.well-known/mcp.json`, strict CSP HTML, and `perf-budget` | Zero runtime npm dependencies |
+| `packages/dara-geo-lint` | Node 22+ ESM | Generator and linter for `llms.txt`, `sitemap.xml` (hreflang alternates), `robots.txt`, `.well-known/mcp.json`, strict CSP HTML, and `perf-budget`; JSON-LD serializer, schema.org builders, and hreflang alternates | Zero runtime npm dependencies |
 | `packages/dara-seo-schema` | Node 22+ ESM | Script-safe Schema.org JSON-LD builders, canonical URL normalizer, and `hreflang` link helper | Zero runtime npm dependencies |
 | `packages/dara-i18n` | Node 22+ ESM | Multilingual locale normalization, Svelte-compatible reactive locale store, and locale completeness auditor | Zero runtime npm dependencies |
 
 ### Strict Dependency Rule
 
-Keep crates orthogonal and narrow. Higher-level or sibling integration crates (`dara-mcp-oauth`, `dara-oidc`, `dara-rag`, `dara-linear`, `dara-gsheets`, `dara-rules-dsl`) **must not** depend on one another. Application and integration crates may depend on foundation crates (`dara-config`, `dara-http-client`) where appropriate, ensuring consumers of `dara-mcp-oauth` never compile vector-database or spreadsheet dependencies.
+Keep crates orthogonal and narrow. Higher-level or sibling integration crates (`dara-mcp-oauth`, `dara-oidc`, `dara-rag`, `dara-linear`, `dara-gsheets`, `dara-gsc`, `dara-rules-dsl`) **must not** depend on one another. Application and integration crates may depend on foundation crates (`dara-config`, `dara-crypto`, `dara-http-client`, `dara-google-auth`) where appropriate, ensuring consumers of `dara-mcp-oauth` never compile vector-database or spreadsheet dependencies. Foundation crates depend on no other workspace crate. Google API clients take service-account authentication from `dara-google-auth` instead of re-implementing the JWT bearer flow.
 
 ---
 
@@ -101,7 +110,7 @@ Keep crates orthogonal and narrow. Higher-level or sibling integration crates (`
 - Follow **Red -> Green -> Refactor** for every feature and bug fix.
 - All unit and integration tests must run offline and deterministically without external network access:
   - Axum routes/middleware: test in-process via `tower::ServiceExt::oneshot`.
-  - HTTP clients (`dara-oidc`, `dara-rag`, `dara-linear`, `dara-gsheets`): test against local `wiremock` servers.
+  - HTTP clients (`dara-oidc`, `dara-rag`, `dara-linear`, `dara-gsheets`, `dara-google-auth`, `dara-gsc`): test against local `wiremock` servers.
   - Persistence (`dara-mcp-oauth`): test full state transitions against `InMemoryOAuthStore`, and test `PostgresOAuthStore` (`sqlx-postgres` feature) against an isolated PostgreSQL schema (`TEST_DATABASE_URL`) or ephemeral local cluster.
 
 ---

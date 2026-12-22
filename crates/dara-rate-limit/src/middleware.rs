@@ -12,7 +12,7 @@ use axum::{
 use serde_json::json;
 
 use crate::{
-    ip::{extract_client_ip, ProxyTrust},
+    ip::{ClientIpPolicy, ProxyTrust},
     limiter::{IpRateLimiter, RateLimitDecision},
 };
 
@@ -32,7 +32,7 @@ pub enum MissingIpPolicy {
 #[derive(Clone)]
 pub struct RateLimitState {
     limiter: Arc<IpRateLimiter>,
-    trust: ProxyTrust,
+    client_ip: ClientIpPolicy,
     missing_ip_policy: MissingIpPolicy,
 }
 
@@ -42,9 +42,16 @@ impl RateLimitState {
     pub fn new(limiter: Arc<IpRateLimiter>, trust: ProxyTrust) -> Self {
         Self {
             limiter,
-            trust,
+            client_ip: ClientIpPolicy::new(trust),
             missing_ip_policy: MissingIpPolicy::SharedBucket,
         }
+    }
+
+    /// Replace the client IP policy (proxy trust and forwarded headers) set by [`Self::new`].
+    #[must_use]
+    pub fn with_client_ip_policy(mut self, policy: ClientIpPolicy) -> Self {
+        self.client_ip = policy;
+        self
     }
 
     /// Override how requests with no determinable client IP are handled.
@@ -81,7 +88,7 @@ pub async fn rate_limit_middleware(
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0);
-    let decision = match extract_client_ip(peer, req.headers(), &state.trust) {
+    let decision = match state.client_ip.extract(peer, req.headers()) {
         Some(ip) => state.limiter.check_ip(ip),
         None => match state.missing_ip_policy {
             MissingIpPolicy::Allow => return next.run(req).await,

@@ -14,11 +14,14 @@ use crate::ip::ClientIp;
 
 const DEFAULT_MAX_TRACKED_KEYS: usize = 10_000;
 
-/// Configuration and validation errors produced by `dara-rate-limit`.
+/// Configuration, validation, and storage errors produced by `dara-rate-limit`.
 #[derive(Debug, Error)]
 pub enum RateLimitError {
     #[error("invalid rate-limit configuration: {0}")]
     InvalidConfig(String),
+    /// A [`crate::RateLimitStore`] backend (for example PostgreSQL) failed.
+    #[error("rate-limit store backend failed: {0}")]
+    Backend(String),
 }
 
 /// Validated GCRA rate-limit quota and memory cap.
@@ -69,9 +72,30 @@ impl RateLimitConfig {
         self
     }
 
-    fn slot_duration(&self) -> Duration {
+    /// GCRA emission interval: the time one request occupies inside the window.
+    pub(crate) fn slot_duration(&self) -> Duration {
         let nanos = (self.window.as_nanos() / u128::from(self.max_requests.get())).max(1);
         Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
+    }
+
+    /// Decision for an admitted request whose new theoretical arrival time is `reset_after` ahead.
+    pub(crate) fn allowed(&self, reset_after: Duration) -> RateLimitDecision {
+        let limit = self.max_requests.get();
+        RateLimitDecision::Allowed {
+            limit,
+            remaining: compute_remaining(limit, self.window, self.slot_duration(), reset_after),
+            reset_after,
+        }
+    }
+
+    /// Decision for a rejected request whose theoretical arrival time would be `reset_after` ahead.
+    pub(crate) fn limited(&self, reset_after: Duration) -> RateLimitDecision {
+        RateLimitDecision::Limited {
+            limit: self.max_requests.get(),
+            retry_after: reset_after
+                .saturating_sub(self.window)
+                .max(Duration::from_millis(1)),
+        }
     }
 }
 
@@ -149,10 +173,7 @@ impl KeyedRateLimiter {
             let new_tat = current_tat.max(now) + slot;
             let reset_after = new_tat.saturating_duration_since(now);
             if reset_after > window {
-                let retry_after = reset_after
-                    .saturating_sub(window)
-                    .max(Duration::from_millis(1));
-                return RateLimitDecision::Limited { limit, retry_after };
+                return self.config.limited(reset_after);
             }
             state.tat.insert(key.to_string(), new_tat);
             state.expiry.push(Reverse((new_tat, key.to_string())));
@@ -163,12 +184,7 @@ impl KeyedRateLimiter {
                 }
                 state.expiry = rebuilt;
             }
-            let remaining = compute_remaining(limit, window, slot, reset_after);
-            return RateLimitDecision::Allowed {
-                limit,
-                remaining,
-                reset_after,
-            };
+            return self.config.allowed(reset_after);
         }
 
         while let Some(Reverse((exp, expired_key))) = state.expiry.peek().cloned() {

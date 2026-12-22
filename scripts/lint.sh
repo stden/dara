@@ -28,7 +28,9 @@ fi
 if command -v cargo-machete >/dev/null 2>&1; then
   cargo machete \
     crates/dara-config \
+    crates/dara-crypto \
     crates/dara-http-client \
+    crates/dara-google-auth \
     crates/dara-service \
     crates/dara-mcp-oauth \
     crates/dara-mcp-server \
@@ -38,11 +40,13 @@ if command -v cargo-machete >/dev/null 2>&1; then
     crates/dara-rag \
     crates/dara-linear \
     crates/dara-gsheets \
+    crates/dara-gsc \
     crates/dara-rules-dsl \
     crates/dara-auth-jwt \
     crates/dara-sanitize \
     crates/dara-llm \
     crates/dara-seo-audit \
+    crates/dara-seo \
     crates/dara-bdd
 fi
 

@@ -1,18 +1,15 @@
 //! Async Google Sheets v4 HTTP client with OAuth token caching and range/batch methods.
 
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::time::Duration;
 
+use dara_google_auth::TokenProvider;
 use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use thiserror::Error;
-use tokio::sync::Mutex;
 
 use crate::{
-    auth::AuthConfig,
+    auth::{AuthConfig, GoogleAuthError},
     models::{
         A1Range, BatchGetValuesResponse, BatchUpdateSpreadsheetResponse, BatchUpdateValuesResponse,
         ClearValuesResponse, SpreadsheetId, SpreadsheetMetadata, UpdateValuesResponse,
@@ -36,9 +33,14 @@ pub enum SheetsError {
     Api { status: u16, message: String },
 }
 
-struct CachedToken {
-    access_token: String,
-    refresh_after: Instant,
+impl From<GoogleAuthError> for SheetsError {
+    fn from(err: GoogleAuthError) -> Self {
+        match err {
+            GoogleAuthError::Jwt(source) => Self::Jwt(source),
+            GoogleAuthError::Http(source) => Self::Http(source),
+            other => Self::Auth(other.to_string()),
+        }
+    }
 }
 
 /// Async Google Sheets v4 API client.
@@ -46,8 +48,7 @@ struct CachedToken {
 pub struct SheetsClient {
     http: reqwest::Client,
     base_url: String,
-    auth: AuthConfig,
-    token_cache: Arc<Mutex<Option<CachedToken>>>,
+    tokens: TokenProvider,
 }
 
 impl SheetsClient {
@@ -70,36 +71,11 @@ impl SheetsClient {
             .timeout(Duration::from_secs(30))
             .build()
             .map(|http| Self {
+                tokens: TokenProvider::new(auth.into_credentials(), http.clone()),
                 http,
                 base_url: normalized_base,
-                auth,
-                token_cache: Arc::new(Mutex::new(None)),
             })
             .map_err(SheetsError::from)
-    }
-
-    async fn resolve_bearer_token(&self) -> Result<String, SheetsError> {
-        match &self.auth {
-            AuthConfig::AccessToken(tok) => Ok(tok.as_str().to_string()),
-            AuthConfig::ServiceAccount { key, scopes } => {
-                let mut guard = self.token_cache.lock().await;
-                if let Some(token) = guard
-                    .as_ref()
-                    .filter(|cached| Instant::now() < cached.refresh_after)
-                    .map(|cached| cached.access_token.clone())
-                {
-                    return Ok(token);
-                }
-                let exchanged = key.exchange_token(&self.http, scopes).await?;
-                let safety_window = exchanged.expires_in.saturating_sub(60).max(1);
-                let token = exchanged.access_token.clone();
-                *guard = Some(CachedToken {
-                    access_token: exchanged.access_token,
-                    refresh_after: Instant::now() + Duration::from_secs(safety_window),
-                });
-                Ok(token)
-            }
-        }
     }
 
     async fn request_raw(
@@ -109,9 +85,9 @@ impl SheetsClient {
         query: &[(&str, &str)],
         body: Option<Value>,
     ) -> Result<reqwest::Response, SheetsError> {
-        let token = self.resolve_bearer_token().await?;
+        let token = self.tokens.access_token().await?;
         let url = format!("{}/{path}", self.base_url);
-        let mut builder = self.http.request(method, &url).bearer_auth(token);
+        let mut builder = self.http.request(method, &url).bearer_auth(token.as_str());
         if !query.is_empty() {
             builder = builder.query(query);
         }

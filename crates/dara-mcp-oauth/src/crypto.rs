@@ -1,4 +1,6 @@
 //! Cryptographic primitives, PKCE `S256` verification, redirect URI validation, and HTML escaping.
+//!
+//! The primitives delegate to [`dara_crypto`]; this module keeps the historical names.
 
 use std::{
     net::IpAddr,
@@ -6,28 +8,33 @@ use std::{
 };
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 use url::Url;
 use uuid::Uuid;
 
 use crate::config::TokenHash;
 
+/// Constant-time string comparison (re-exported from [`dara_crypto::ct_eq_str`]).
+pub use dara_crypto::ct_eq_str as secrets_equal;
+/// Escape untrusted text for HTML elements and quoted attributes (re-exported from [`dara_crypto`]).
+pub use dara_crypto::escape_html;
+/// Check that a challenge is 43 base64url characters (re-exported from [`dara_crypto::pkce`]).
+pub use dara_crypto::pkce::is_valid_challenge as is_valid_s256_challenge;
+/// Compute the RFC 7636 `S256` PKCE challenge (re-exported from [`dara_crypto::pkce`]).
+pub use dara_crypto::pkce::s256_challenge as compute_s256_challenge;
+/// Validate an RFC 7636 `code_verifier` and match it against a challenge (re-exported from [`dara_crypto::pkce`]).
+pub use dara_crypto::pkce::verify as verify_pkce_s256;
+
 /// Compute the lowercase hex-encoded SHA-256 digest of `value` wrapped as [`TokenHash`].
 #[must_use]
 pub fn hash_secret(value: &str) -> TokenHash {
-    TokenHash::from_hex(&hex::encode(Sha256::digest(value.as_bytes())))
-}
-
-/// Constant-time string comparison via SHA-256 digests and [`subtle::ConstantTimeEq`].
-#[must_use]
-pub fn secrets_equal(left: &str, right: &str) -> bool {
-    let lh = Sha256::digest(left.as_bytes());
-    let rh = Sha256::digest(right.as_bytes());
-    bool::from(lh.ct_eq(&rh))
+    TokenHash::from_hex(&dara_crypto::TokenHash::of(value).to_hex())
 }
 
 /// Generate a 256-bit cryptographically random URL-safe base64 token.
+///
+/// Infallible for backward compatibility: it draws from two UUID v4 values, and the
+/// `uuid` crate panics if the operating-system entropy source fails. New code should
+/// prefer the fallible [`dara_crypto::random_token`].
 #[must_use]
 pub fn generate_opaque_token() -> String {
     let mut buf = [0u8; 32];
@@ -36,37 +43,6 @@ pub fn generate_opaque_token() -> String {
     buf[..16].copy_from_slice(first.as_bytes());
     buf[16..].copy_from_slice(second.as_bytes());
     URL_SAFE_NO_PAD.encode(buf)
-}
-
-/// Compute the RFC 7636 `S256` PKCE challenge for a `code_verifier`.
-#[must_use]
-pub fn compute_s256_challenge(code_verifier: &str) -> String {
-    URL_SAFE_NO_PAD.encode(Sha256::digest(code_verifier.as_bytes()))
-}
-
-/// Validate that `challenge` is a 43-character base64url-encoded SHA-256 digest.
-#[must_use]
-pub fn is_valid_s256_challenge(challenge: &str) -> bool {
-    challenge.len() == 43
-        && challenge
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-/// Validate RFC 7636 `code_verifier` characters and length (`43..=128`) and match against `challenge`.
-#[must_use]
-pub fn verify_pkce_s256(code_verifier: &str, expected_challenge: &str) -> bool {
-    if !(43..=128).contains(&code_verifier.len()) {
-        return false;
-    }
-    let allowed = code_verifier
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'));
-    if !allowed {
-        return false;
-    }
-    let computed = compute_s256_challenge(code_verifier);
-    secrets_equal(&computed, expected_challenge)
 }
 
 /// Validate an OAuth 2.1 redirect URI:
@@ -99,21 +75,4 @@ pub(crate) fn unix_timestamp_secs() -> i64 {
         .unwrap_or_default()
         .as_secs();
     i64::try_from(secs).unwrap_or(i64::MAX)
-}
-
-/// Escape untrusted text for safe insertion into HTML elements and double-quoted attributes.
-#[must_use]
-pub fn escape_html(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
-        }
-    }
-    out
 }

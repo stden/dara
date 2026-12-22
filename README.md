@@ -7,7 +7,9 @@ Modular, composable open-source building blocks for Rust/Axum services, Remote M
 | Package | Ecosystem | Description |
 | :--- | :--- | :--- |
 | [`dara-config`](crates/dara-config) | Rust | Typed environment variable loaders, validated `Port` & `HttpServerConfig`, and optional `.env` support |
-| [`dara-http-client`](crates/dara-http-client) | Rust | Pooled outbound `reqwest::Client` configuration, `RetryPolicy` (`Retry-After`), bounded byte reader, SSRF URL/IP guard, and correlation header helpers |
+| [`dara-crypto`](crates/dara-crypto) | Rust | Constant-time comparison, base64url random tokens, `OpaqueToken` with SHA-256 `TokenHash` storage form, RFC 7636 PKCE `S256`, and HTML escaping |
+| [`dara-http-client`](crates/dara-http-client) | Rust | Pooled outbound `reqwest::Client` configuration, `RetryPolicy` (`Retry-After`), bounded byte reader, correlation header helpers, SSRF URL/IP guard (`ssrf`), and SSRF-safe `safe::fetch` for user-supplied URLs (public-address policy, DNS pinning, re-validated redirects, size and time limits) |
+| [`dara-google-auth`](crates/dara-google-auth) | Rust | Google service-account OAuth 2.0 JWT bearer flow: JSON key parsing, scoped RS256 assertions, token exchange with OAuth error mapping, and a cached early-refresh `TokenProvider` |
 | [`dara-service`](crates/dara-service) | Rust | Axum HTTP bootstrap with graceful `SIGINT`/`SIGTERM` shutdown, `/health`, `/live`, extensible `/readyz`, RFC 9457 `ProblemDetails`, panic containment, request logging, and constant-time `BearerAuth` |
 | [`dara-mcp-oauth`](crates/dara-mcp-oauth) | Rust | Remote MCP OAuth 2.1 server for Axum (`/.well-known/*` RFC 8414 & RFC 9728, Dynamic Client Registration, PKCE `S256`, HTML consent, refresh rotation + replay lineage revocation, `InMemoryOAuthStore` / `sqlx-postgres`, popup CORS/COOP/CORP headers, and `WriteGuard`) |
 | [`dara-mcp-server`](crates/dara-mcp-server) | Rust | Stateless Streamable HTTP MCP JSON-RPC 2.0 server (`initialize`, `tools/*`, `resources/*`, `prompts/*`, batch dispatch, `/mcp/status`, `/.well-known/mcp.json`) |
@@ -16,7 +18,8 @@ Modular, composable open-source building blocks for Rust/Axum services, Remote M
 | [`dara-oidc`](crates/dara-oidc) | Rust | OIDC / OAuth 2.0 browser login module for Axum (Google preset + custom endpoints, PKCE + CSRF state cookies, JWKS verification, signed sessions, `CurrentUser` / `OptionalUser`) |
 | [`dara-rag`](crates/dara-rag) | Rust | Structural Markdown/text chunker, `OpenAiEmbedder` & `OllamaEmbedder`, deterministic UUID v5 point IDs, and idempotent Qdrant REST indexing & search |
 | [`dara-linear`](crates/dara-linear) | Rust | Typed async GraphQL client for the Linear API with `429` retry handling |
-| [`dara-gsheets`](crates/dara-gsheets) | Rust | Typed async Google Sheets v4 client with service-account JWT assertion exchange, token caching, range reads, and batch updates |
+| [`dara-gsheets`](crates/dara-gsheets) | Rust | Typed async Google Sheets v4 client with service-account authentication (via `dara-google-auth`), range reads, and batch updates |
+| [`dara-gsc`](crates/dara-gsc) | Rust | Typed async Google Search Console client: Search Analytics (filters, `dataState`, `startRow` paging), URL Inspection, sitemaps, and sites |
 | [`dara-rules-dsl`](crates/dara-rules-dsl) | Rust | Safe53 deterministic JSON formula and tier-table DSL with golden example verification and pure Rust / JS (ESM) / Kotlin code generation |
 | [`dara-bdd`](crates/dara-bdd) | Rust | Cross-crate Cucumber BDD specification suite covering health probes, auth, MCP OAuth 2.1, RAG, and Rules DSL |
 | [`dara-typ2docx`](crates/dara-typ2docx) | Rust | Typst-to-Word compiler with editable equations, tables, and figures |
@@ -24,9 +27,10 @@ Modular, composable open-source building blocks for Rust/Axum services, Remote M
 | [`dara-sanitize`](crates/dara-sanitize) | Rust | HTML escaping, script-safe JSON-LD serialization, strict HTTPS/`href` validation, SQL `LIKE` escaping, and raster image magic-byte sniffing |
 | [`dara-llm`](crates/dara-llm) | Rust | Unified async chat client for Ollama and OpenAI-compatible APIs with token usage tracking and ordered fallback routing |
 | [`dara-seo-audit`](crates/dara-seo-audit) | Rust | Zero-network technical SEO/GEO parsers and auditors for `robots.txt` (with AI crawler checks), `sitemap.xml`, `llms.txt`, and HTML metadata |
+| [`dara-seo`](crates/dara-seo) | Rust | Offline SEO/GEO parsing primitives: page facts (title, meta, canonical, `hreflang`, headings, links, images, JSON-LD `@graph` types, Open Graph / Twitter), RFC 9309 `robots.txt` decisions, XML sitemaps, `llms.txt`, and a registry of documented search/AI crawlers |
 | [`python/dara-ssot`](python/dara-ssot) | Python 3.11+ | `Decimal`-only SSOT registry emitting `ssot.json`, `ssot.typ`, dependency-free vector SVG charts, and `--check` drift & currency-leak verification |
 | [`typst/dara-dsl`](typst/dara-dsl) | Typst | Reusable Typst components (`metric-card`, `metric-grid`, `data-table`, `callout`, `process-flow`) paired with `dara-ssot` |
-| [`packages/dara-geo-lint`](packages/dara-geo-lint) | Node 22+ ESM | Zero-dependency generator and linter for `llms.txt` (GEO), `sitemap.xml`, `robots.txt`, `.well-known/mcp.json`, strict CSP HTML, and `perf-budget` |
+| [`packages/dara-geo-lint`](packages/dara-geo-lint) | Node 22+ ESM | Zero-dependency generator and linter for `llms.txt` (GEO), `sitemap.xml` (with hreflang `xhtml:link` alternates), `robots.txt`, `.well-known/mcp.json`, strict CSP HTML, and `perf-budget`, plus script-safe JSON-LD serialization, schema.org builders, and hreflang alternates |
 | [`packages/dara-seo-schema`](packages/dara-seo-schema) | Node 22+ ESM | Zero-dependency script-safe Schema.org JSON-LD builders, canonical URL normalizer, and `hreflang` link generator |
 | [`packages/dara-i18n`](packages/dara-i18n) | Node 22+ ESM | Zero-dependency multilingual locale helpers, Svelte-compatible reactive locale store, and locale completeness auditor |
 
@@ -117,6 +121,8 @@ uv run --directory python/dara-ssot dara-ssot \
 ```bash
 node packages/dara-geo-lint/bin/dara-geo-lint.mjs audit ./dist --require-mcp
 ```
+
+The same package exports frontend SEO helpers: `serializeJsonLd` / `renderJsonLdScript`, schema.org builders (`organization`, `localBusiness`, `breadcrumbList`, `faqPage`, `webSite`, `jsonLdGraph`), and `buildAlternates` for hreflang links and sitemap alternates. See the [package README](packages/dara-geo-lint/README.md).
 
 ## Quality Gates, Coverage, BDD & Benchmarks
 

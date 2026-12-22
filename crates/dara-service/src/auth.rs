@@ -1,4 +1,4 @@
-//! Constant-time `BearerAuth` middleware and extractors built on `subtle::ConstantTimeEq`.
+//! Constant-time `BearerAuth` middleware and extractors built on [`dara_crypto`].
 
 use std::sync::Arc;
 
@@ -8,27 +8,19 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
+use dara_crypto::TokenHash;
 
 use crate::error::ApiError;
 
-/// Compare two secret strings in constant time without leaking their lengths.
-///
-/// Both inputs are hashed with SHA-256 into fixed 32-byte digests and compared
-/// with [`subtle::ConstantTimeEq`].
-#[must_use]
-pub fn constant_time_eq_str(left: &str, right: &str) -> bool {
-    let left_digest = Sha256::digest(left.as_bytes());
-    let right_digest = Sha256::digest(right.as_bytes());
-    bool::from(left_digest.ct_eq(&right_digest))
-}
+/// Compare two secret strings in constant time without leaking their lengths
+/// (re-exported from [`dara_crypto::ct_eq_str`]).
+pub use dara_crypto::ct_eq_str as constant_time_eq_str;
 
 /// Validated non-empty Bearer token secret.
 #[derive(Clone)]
 pub struct BearerToken {
     subject: String,
-    digest: [u8; 32],
+    digest: TokenHash,
 }
 
 impl std::fmt::Debug for BearerToken {
@@ -49,12 +41,9 @@ impl BearerToken {
         if trimmed.is_empty() {
             return None;
         }
-        let hash = Sha256::digest(trimmed.as_bytes());
-        let mut digest = [0u8; 32];
-        digest.copy_from_slice(&hash);
         Some(Self {
             subject: subject.into(),
-            digest,
+            digest: TokenHash::of(trimmed),
         })
     }
 
@@ -67,8 +56,7 @@ impl BearerToken {
     /// Verify a candidate token in constant time.
     #[must_use]
     pub fn matches(&self, candidate: &str) -> bool {
-        let candidate_hash = Sha256::digest(candidate.as_bytes());
-        bool::from(self.digest.ct_eq(candidate_hash.as_slice()))
+        self.digest.verify(candidate)
     }
 }
 
@@ -189,10 +177,9 @@ impl BearerAuth {
     /// Verify `candidate` against all configured tokens without short-circuiting.
     #[must_use]
     pub fn authenticate(&self, candidate: &str) -> Option<BearerSubject> {
-        let candidate_hash = Sha256::digest(candidate.as_bytes());
         let mut matched_index: Option<usize> = None;
         for (idx, entry) in self.tokens.iter().enumerate() {
-            let eq = bool::from(entry.digest.ct_eq(candidate_hash.as_slice()));
+            let eq = entry.matches(candidate);
             if eq && matched_index.is_none() {
                 matched_index = Some(idx);
             }

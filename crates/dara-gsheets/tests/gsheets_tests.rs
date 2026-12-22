@@ -387,7 +387,7 @@ async fn gsheets_covers_rsa_pem_access_token_remaining_methods_and_errors() {
         .unwrap_err();
     assert!(matches!(
         empty_hs256_err,
-        dara_gsheets::SheetsError::Auth(ref msg) if msg.contains("HS256")
+        dara_gsheets::GoogleAuthError::InvalidKey(ref msg) if msg.contains("HS256")
     ));
 
     // ServiceAccountKey invalid RSA PEM inside fetch_access_token & dead token URL transport error

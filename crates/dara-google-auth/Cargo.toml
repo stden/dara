@@ -1,0 +1,33 @@
+[package]
+name = "dara-google-auth"
+description = "Google service-account OAuth 2.0 JWT bearer flow: key parsing, scoped assertions, token exchange, and cached early-refresh access tokens"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["google", "oauth2", "jwt", "service-account", "auth"]
+categories = ["authentication", "web-programming::http-client"]
+
+[dependencies]
+jsonwebtoken.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+getrandom.workspace = true
+url.workspace = true
+wiremock.workspace = true
+
+[[bench]]
+name = "google_auth_bench"
+harness = false
+
+[lints]
+workspace = true

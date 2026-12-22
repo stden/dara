@@ -11,8 +11,14 @@ readme = "README.md"
 keywords = ["notifications", "telegram", "webhook", "fanout", "axum"]
 categories = ["web-programming::http-client", "asynchronous"]
 
+[features]
+default = []
+email-resend = []
+email-smtp = ["dep:lettre"]
+
 [dependencies]
 hex.workspace = true
+lettre = { workspace = true, optional = true }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -24,6 +30,7 @@ url.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+tracing = { version = "0.1", features = ["log"] }
 wiremock.workspace = true
 
 [[bench]]
